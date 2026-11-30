@@ -9,6 +9,7 @@ import type { ProviderRuntimeConfig } from './capabilities.ts';
 export interface ProviderDialect {
   readonly chat: true;
   readonly responses: boolean;
+  readonly imageTool: boolean;
   readonly modelCatalogue: boolean;
   readonly healthProbe: 'models' | 'chat';
   readonly files: {
@@ -39,6 +40,7 @@ export type ProviderDialectInput = Pick<ProviderRuntimeConfig, 'adapter' | 'base
 
 export interface ProviderDialectOverride {
   readonly responses?: boolean;
+  readonly imageTool?: boolean;
   readonly modelCatalogue?: boolean;
   readonly healthProbe?: 'models' | 'chat';
   readonly files?: { readonly download?: boolean; readonly delete?: boolean };
@@ -66,6 +68,7 @@ export const COMPAT_ANTHROPIC_VERSION = '2023-06-01';
 const ProviderDialectOverrideSchema = z
   .object({
     responses: z.boolean().optional(),
+    imageTool: z.boolean().optional(),
     modelCatalogue: z.boolean().optional(),
     healthProbe: z.enum(['models', 'chat']).optional(),
     files: z
@@ -151,6 +154,7 @@ function baseDialect(adapter: string, firstParty: boolean): ProviderDialect {
       return {
         chat: true,
         responses: firstParty,
+        imageTool: firstParty,
         // Compatible endpoints expose the same /v1/models; a missing one is detected at request time.
         modelCatalogue: true,
         healthProbe: firstParty ? 'models' : 'chat',
@@ -166,6 +170,7 @@ function baseDialect(adapter: string, firstParty: boolean): ProviderDialect {
       return {
         chat: true,
         responses: false,
+        imageTool: false,
         modelCatalogue: true,
         healthProbe: firstParty ? 'models' : 'chat',
         files: { download: firstParty, delete: firstParty },
@@ -185,6 +190,7 @@ function baseDialect(adapter: string, firstParty: boolean): ProviderDialect {
       return {
         chat: true,
         responses: false,
+        imageTool: firstParty,
         modelCatalogue: true,
         healthProbe: 'models',
         files: { download: firstParty, delete: false },
@@ -199,6 +205,7 @@ function baseDialect(adapter: string, firstParty: boolean): ProviderDialect {
       return {
         chat: true,
         responses: false,
+        imageTool: false,
         modelCatalogue: false,
         healthProbe: 'chat',
         files: { download: false, delete: false },
@@ -216,6 +223,7 @@ function mergeDialect(base: ProviderDialect, override: ProviderDialectOverride):
   return {
     chat: true,
     responses: override.responses ?? base.responses,
+    imageTool: override.imageTool ?? base.imageTool,
     modelCatalogue: override.modelCatalogue ?? base.modelCatalogue,
     healthProbe: override.healthProbe ?? base.healthProbe,
     files: {
@@ -347,10 +355,10 @@ export function validateCapabilitiesForDialect(
       message: 'This provider has no reasoning controls.',
     });
   }
-  if (capabilities.imageGeneration?.mode === 'tool' && !dialect.responses) {
+  if (capabilities.imageGeneration?.mode === 'tool' && !dialect.imageTool) {
     violations.push({
       field: 'imageGeneration',
-      message: 'Provider-native image generation requires the Responses API.',
+      message: 'This provider cannot render images during a chat turn.',
     });
   }
   if (capabilities.documents?.pdf === true && dialect.documentInput.pdf !== 'native') {

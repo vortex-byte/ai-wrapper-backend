@@ -19,6 +19,7 @@ describe('resolveDialect', () => {
     const dialect = resolveDialect(provider({ baseUrl: 'https://api.openai.com/v1' }));
 
     expect(dialect.responses).toBe(true);
+    expect(dialect.imageTool).toBe(true);
     expect(dialect.modelCatalogue).toBe(true);
     expect(dialect.containers).toBe(true);
     expect(dialect.documentInput.pdf).toBe('native');
@@ -31,6 +32,7 @@ describe('resolveDialect', () => {
     const dialect = resolveDialect(provider({ baseUrl: 'https://llm.internal.example/v1' }));
 
     expect(dialect.responses).toBe(false);
+    expect(dialect.imageTool).toBe(false);
     expect(dialect.healthProbe).toBe('chat');
     expect(dialect.files).toEqual({ download: false, delete: false });
     expect(dialect.containers).toBe(false);
@@ -176,6 +178,21 @@ describe('validateCapabilitiesForDialect', () => {
       'imageGeneration',
       'documents.pdf',
     ]);
+  });
+
+  it('accepts chat-turn image generation where the adapter can render it', () => {
+    expect(
+      validateCapabilitiesForDialect(
+        { imageGeneration: { mode: 'tool' } },
+        resolveDialect({ adapter: 'gemini', config: {} }),
+      ),
+    ).toEqual([]);
+    expect(
+      validateCapabilitiesForDialect(
+        { imageGeneration: { mode: 'tool' } },
+        resolveDialect(provider({ baseUrl: 'https://api.openai.com/v1' })),
+      ),
+    ).toEqual([]);
   });
 
   it('rejects reasoning when the provider has no reasoning controls', () => {

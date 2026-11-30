@@ -3,6 +3,8 @@ import type { AuditLogRepository } from '@/audit/ports/audit-log-repository.ts';
 import { AUDIT_ACTIONS } from '@/audit/actions.ts';
 import type { Clock, IdGenerator } from '@/clock/index.ts';
 import { withTransaction } from '@/db/index.ts';
+import type { TransactionContext } from '@/db/tx.ts';
+import { KNOWN_SETTINGS } from '@/settings/domain/settings.ts';
 import { AppError, isUniqueViolation } from '@/errors.ts';
 import type { RequestMeta } from '@/request-context.ts';
 import { parseCapabilities } from '../domain/capabilities-schema.ts';
@@ -16,6 +18,7 @@ import type {
   ReasoningCapability,
 } from '../domain/capabilities.ts';
 import { modelKind } from '../domain/registry.ts';
+import type { TitleGenerationTarget } from './configured-title-model-lookup.ts';
 import {
   isLocalAdapter,
   LOCAL_PROVIDER_SECRET_REF,
@@ -45,6 +48,7 @@ export interface RegistryAdminDeps {
   readonly clock: Clock;
   readonly idGen: IdGenerator;
   readonly configuredImageModel: (model: ModelRecord) => Promise<string | null>;
+  readonly titleGenerationUsage: (target: TitleGenerationTarget, tx?: TransactionContext) => Promise<string | null>;
 }
 
 export interface CreateProviderInput {
@@ -83,6 +87,7 @@ export interface CreateModelInput {
   readonly displayName: string;
   readonly description?: string | null;
   readonly status?: ModelStatus;
+  readonly visible?: boolean;
   readonly capabilities: ModelCapabilities;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
@@ -99,6 +104,7 @@ export interface UpdateModelInput {
   readonly displayName?: string;
   readonly description?: string | null;
   readonly status?: ModelStatus;
+  readonly visible?: boolean;
   readonly capabilities?: PartialModelCapabilities;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
@@ -156,6 +162,13 @@ export interface RegistryAdminService {
 const DEFAULT_PROVIDER_CONFIG: Record<string, unknown> = {};
 
 export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdminService {
+  async function protectTitleConfiguration(target: TitleGenerationTarget, tx: TransactionContext): Promise<void> {
+    await tx.client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [KNOWN_SETTINGS.titleGeneration]);
+    const usage = await deps.titleGenerationUsage(target, tx);
+    if (usage !== null) {
+      throw new AppError('conflict', `This ${target.kind} cannot be disabled or deleted: it is used for ${usage}.`);
+    }
+  }
   const lastHealth = new Map<
     string,
     { at: Date; ok: boolean; latencyMs: number; detail: string | null }
@@ -440,6 +453,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
       }
 
       const updated = await withTransaction(async (tx) => {
+        if (input.status === 'disabled') await protectTitleConfiguration({ kind: 'provider', id: input.id }, tx);
         const result = await deps.repository.updateProvider(
           {
             id: input.id,
@@ -486,6 +500,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
       }
 
       await withTransaction(async (tx) => {
+        await protectTitleConfiguration({ kind: 'provider', id: existing.id }, tx);
         const removed = await deps.repository.deleteProvider(existing.id, tx);
         if (!removed) throw new AppError('not_found', 'Provider not found.');
         await deps.audit.append(
@@ -552,6 +567,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
               displayName: input.displayName,
               description: input.description ?? null,
               status: input.status ?? 'disabled',
+              visible: input.visible ?? true,
               capabilities,
               contextWindow,
               maxOutputTokens,
@@ -729,12 +745,16 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
       }
 
       const updated = await withTransaction(async (tx) => {
+        if (input.status === 'disabled' || input.config?.kind === 'image') {
+          await protectTitleConfiguration({ kind: 'model', id: input.id }, tx);
+        }
         const result = await deps.repository.updateModel(
           {
             id: input.id,
             ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
             ...(input.description !== undefined ? { description: input.description } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.visible !== undefined ? { visible: input.visible } : {}),
             ...(mergedCapabilities !== undefined ? { capabilities: mergedCapabilities } : {}),
             ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
             ...(input.maxOutputTokens !== undefined
@@ -796,6 +816,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
       }
 
       await withTransaction(async (tx) => {
+        await protectTitleConfiguration({ kind: 'model', id: existing.id }, tx);
         const removed = await deps.repository.deleteModel(existing.id, tx);
         if (!removed) throw new AppError('not_found', 'Model not found.');
         await deps.audit.append(

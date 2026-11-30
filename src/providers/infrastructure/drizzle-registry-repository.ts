@@ -34,8 +34,6 @@ import type {
   UpsertPriceInput,
 } from '../ports/registry-repository.ts';
 
-/** Drizzle implementation of registry persistence port. */
-
 const providerColumns = {
   id: aiProviders.id,
   key: aiProviders.key,
@@ -61,6 +59,7 @@ const modelColumns = {
   displayName: aiModels.displayName,
   description: aiModels.description,
   status: aiModels.status,
+  visible: aiModels.visible,
   capabilities: aiModels.capabilities,
   contextWindow: aiModels.contextWindow,
   maxOutputTokens: aiModels.maxOutputTokens,
@@ -97,6 +96,7 @@ interface ModelRow {
   displayName: string;
   description: string | null;
   status: string;
+  visible: boolean;
   capabilities: unknown;
   contextWindow: number;
   maxOutputTokens: number;
@@ -136,6 +136,7 @@ function toModel(row: ModelRow): ModelRecord {
     displayName: row.displayName,
     description: row.description,
     status: row.status as ModelStatus,
+    visible: row.visible,
     capabilities: parseCapabilities(row.capabilities, {
       contextWindow: row.contextWindow,
       maxOutputTokens: row.maxOutputTokens,
@@ -343,6 +344,7 @@ export class DrizzleRegistryRepository implements RegistryRepository {
         displayName: input.displayName,
         description: input.description,
         status: input.status,
+        visible: input.visible,
         capabilities: capabilitiesToJson(input.capabilities),
         contextWindow: input.contextWindow,
         maxOutputTokens: input.maxOutputTokens,
@@ -364,6 +366,7 @@ export class DrizzleRegistryRepository implements RegistryRepository {
     if (input.displayName !== undefined) updates.displayName = input.displayName;
     if (input.description !== undefined) updates.description = input.description;
     if (input.status !== undefined) updates.status = input.status;
+    if (input.visible !== undefined) updates.visible = input.visible;
     if (input.capabilities !== undefined) {
       updates.capabilities = capabilitiesToJson(input.capabilities);
     }

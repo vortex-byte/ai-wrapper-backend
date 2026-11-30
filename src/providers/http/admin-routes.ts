@@ -145,6 +145,7 @@ export function registryAdminRoutes(deps: RegistryAdminRoutesDeps): Hono<AppEnv>
       displayName: body.displayName,
       description: body.description ?? null,
       ...(body.status !== undefined ? { status: body.status } : {}),
+      ...(body.visible !== undefined ? { visible: body.visible } : {}),
       capabilities: parseCapabilities(body.capabilities, {
         contextWindow: body.contextWindow,
         maxOutputTokens: body.maxOutputTokens,
@@ -172,6 +173,7 @@ export function registryAdminRoutes(deps: RegistryAdminRoutesDeps): Hono<AppEnv>
       ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
       ...(body.description !== undefined ? { description: body.description } : {}),
       ...(body.status !== undefined ? { status: body.status } : {}),
+      ...(body.visible !== undefined ? { visible: body.visible } : {}),
       ...(body.capabilities !== undefined
         ? { capabilities: parsePartialCapabilities(body.capabilities) }
         : {}),
@@ -252,6 +254,7 @@ function toWireModel(model: ModelRecord) {
     displayName: model.displayName,
     description: model.description,
     status: model.status,
+    visible: model.visible,
     capabilities: model.capabilities,
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,

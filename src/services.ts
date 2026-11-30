@@ -28,6 +28,8 @@ import type { ProviderFileCleaner } from '@/provider-file-cleaner.ts';
 import type { RegistryAdminService } from './providers/application/registry-admin-service.ts';
 import { createRegistryAdminService } from './providers/application/registry-admin-service.ts';
 import { createConfiguredImageModelLookup } from './providers/application/configured-image-model-lookup.ts';
+import { createTitleGenerationUsageLookup } from './providers/application/configured-title-model-lookup.ts';
+import { createTitleGenerator } from './providers/application/title-generator.ts';
 
 import type { ConversationService } from './conversations/application/conversation-service.ts';
 import { createConversationService } from './conversations/application/conversation-service.ts';
@@ -38,7 +40,9 @@ import { createSettingsService } from './settings/application/settings-service.t
 import { DrizzleSettingsRepository } from './settings/infrastructure/drizzle-settings-repository.ts';
 import { createCachedSettingsReader } from './settings/application/cached-settings-reader.ts';
 import { createSessionPoliciesProvider } from './auth/application/security-settings.ts';
-import { DEFAULT_SETTINGS, KNOWN_SETTINGS } from './settings/domain/settings.ts';
+import { DEFAULT_SETTINGS, KNOWN_SETTINGS, TitleGenerationConfigSchema } from './settings/domain/settings.ts';
+import { AppError } from './errors.ts';
+import { validateTitleGenerationConfig } from './providers/application/title-generation-config.ts';
 
 import type { SendService } from './generations/application/send-service.ts';
 import { createSendService } from './generations/application/send-service.ts';
@@ -92,6 +96,8 @@ import { createQuotaReaperHandler } from './jobs/application/handlers/quota-reap
 import { createReconciliationHandler } from './jobs/application/handlers/reconciliation-handler.ts';
 import { createUsageRollupHandler } from './jobs/application/handlers/usage-rollup-handler.ts';
 import { createPrecreatePeriodsHandler } from './jobs/application/handlers/precreate-periods-handler.ts';
+import { createConversationTitleHandler } from './jobs/application/handlers/conversation-title-handler.ts';
+import type { ConversationTitleJobPayload } from './jobs/application/handlers/conversation-title-handler.ts';
 
 import { ReportingService } from './reporting/application/reporting-service.ts';
 import { DrizzleReportingRepository } from './reporting/infrastructure/drizzle-reporting-repository.ts';
@@ -118,6 +124,7 @@ export interface Services {
   readonly finalizer: Finalizer;
   readonly jobQueue: JobQueue;
   readonly jobRunner: JobRunner;
+  readonly titleJobRunner: JobRunner;
   readonly scheduler: Scheduler;
   readonly reaperHandler: () => Promise<{ reapedCount: number }>;
   readonly quota: QuotaPort;
@@ -155,6 +162,23 @@ export function createServices(config: Config): Services {
   const settings = createSettingsService({
     repository: settingsRepository,
     audit,
+    validateTitleGeneration: async (value, tx) => {
+      const config = TitleGenerationConfigSchema.parse(value);
+      const problem = await validateTitleGenerationConfig({
+        getProvider: (id) => registryRepository.findProviderById(id, tx),
+        getModel: (id) => registryRepository.findModelById(id, tx),
+      }, config);
+      if (problem !== null) throw new AppError('invalid_request', problem);
+      if (config.providerId !== null) {
+        const provider = await registryRepository.findProviderById(config.providerId, tx);
+        if (provider !== null && secrets.resolve(provider.secretRef) === null) {
+          throw new AppError(
+            'invalid_request',
+            `The environment variable ${provider.secretRef} for this provider is not set.`,
+          );
+        }
+      }
+    },
   });
   // TTL-cached reads for hot paths; writes stay on `settings` so the audit row and version bump stay transactional.
   const settingsLookup = createCachedSettingsReader({
@@ -196,6 +220,7 @@ export function createServices(config: Config): Services {
     clock: systemClock,
     idGen: uuidv7Generator,
     configuredImageModel: createConfiguredImageModelLookup(settings),
+    titleGenerationUsage: createTitleGenerationUsageLookup(settings),
   });
 
   const conversationRepository = new DrizzleConversationRepository();
@@ -273,6 +298,8 @@ export function createServices(config: Config): Services {
     artifactSink,
   });
 
+  const jobQueue = new DrizzleJobQueue(systemClock, uuidv7Generator);
+
   const send = createSendService({
     conversations: conversationRepository,
     generations: generationRepository,
@@ -286,6 +313,7 @@ export function createServices(config: Config): Services {
     attachmentRepo: attachmentRepository,
     finalizer,
     settings,
+    jobQueue,
   });
 
   const clientMessages = createClientMessageService({
@@ -294,9 +322,23 @@ export function createServices(config: Config): Services {
     registry,
     clock: systemClock,
     idGen: uuidv7Generator,
+    ...(jobQueue !== undefined ? { jobQueue } : {}),
+    settings,
   });
 
-  const jobQueue = new DrizzleJobQueue(systemClock, uuidv7Generator);
+  const titleGenerator = createTitleGenerator({
+    registry,
+    adapters: providers,
+    clock: systemClock,
+  });
+
+  const conversationTitleHandler = createConversationTitleHandler({
+    conversations: conversationRepository,
+    settings,
+    registry,
+    titleGenerator,
+    clock: systemClock,
+  });
 
   const attachmentsExpiryHandler = createAttachmentsExpiryHandler({
     attachments: attachmentRepository,
@@ -318,6 +360,7 @@ export function createServices(config: Config): Services {
 
   const runnerId = `runner-${uuidv7Generator.uuidv7()}`;
   const jobRunner = new JobRunner(jobQueue, runnerId);
+  const titleJobRunner = new JobRunner(new DrizzleJobQueue(systemClock, uuidv7Generator, true), `${runnerId}-titles`, 1);
   const scheduler = new Scheduler(jobQueue);
 
   const reaperHandler = createReaperHandler({ finalizer, generations: generationRepository });
@@ -372,6 +415,10 @@ export function createServices(config: Config): Services {
   jobRunner.registerHandler('attachments.expire', async () => attachmentsExpiryHandler());
   jobRunner.registerHandler('attachments.purge_orphans', async () => attachmentsOrphanHandler());
   jobRunner.registerHandler('storage.reconcile', async () => storageReconcileHandler());
+  titleJobRunner.registerHandler<ConversationTitleJobPayload>(
+    'conversation.title_generate',
+    async (payload) => conversationTitleHandler(payload),
+  );
 
   return {
     auth,
@@ -395,6 +442,7 @@ export function createServices(config: Config): Services {
     finalizer,
     jobQueue,
     jobRunner,
+    titleJobRunner,
     scheduler,
     reaperHandler,
     quota,

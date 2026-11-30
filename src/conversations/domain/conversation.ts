@@ -3,6 +3,7 @@ export interface Conversation {
   readonly userId: string;
   readonly modelId: string;
   readonly title: string;
+  readonly titleGenerationPending?: boolean;
   readonly messageCount: number;
   readonly localCompaction?: {
     readonly summary: string;
@@ -64,7 +65,7 @@ export interface MessageWithParts {
   readonly parts: readonly MessagePart[];
 }
 
-export const MAX_TITLE_LENGTH = 200;
+export const MAX_TITLE_LENGTH = 50;
 const DEFAULT_TITLE = 'New conversation';
 
 /** Derives conversation title from first user message text, collapsing whitespace. */

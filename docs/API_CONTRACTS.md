@@ -102,7 +102,7 @@ type that string encodes. Header names are case-insensitive on the wire.
 | `RateLimit-Limit` | integer as string, `>= 0` | 2xx of rate-limited routes | Max requests in the current window (§16). |
 | `RateLimit-Remaining` | integer as string, `>= 0` | 2xx of rate-limited routes | Requests left in the window. Exposed to the SPA via CORS. |
 | `RateLimit-Reset` | integer as string (Unix seconds) | 2xx of rate-limited routes | When the window resets. |
-| `Content-Disposition` | string, `inline` \| `attachment; filename="…"` | `GET /api/files/:id/content` (200/206) | `inline` for validated images, `attachment` otherwise (§8.4). |
+| `Content-Disposition` | string, `inline \| attachment; filename="…"; filename*=UTF-8''…` | `GET /api/files/:id/content` (200/206) | `inline` for validated images, `attachment` otherwise; the filename is the real download name (§8.4). |
 | `Content-Range` | string, `bytes <start>-<end>/<total>` | `GET /api/files/:id/content` **206 only** | Present only when a `Range` request is satisfied. |
 | `Accept-Ranges` | string, literal `bytes` | `GET /api/files/:id/content` (200/206) | Advertises `Range` support. |
 | `Content-Length` | integer as string, `>= 0` | any response with a known-length body | Absent for SSE and chunked streams. |
@@ -290,7 +290,9 @@ Returns aggregated token usage statistics and estimated cost breakdown for the a
 
 ### 4.1 `GET /api/models`
 
-Returns only active models the caller may use on enabled providers. Requires no request parameters.
+Returns only active, visible models the caller may use on enabled providers. A model an admin hid is
+omitted, so it cannot start a new conversation; an existing conversation on it keeps working (§5.3
+still returns it). Requires no request parameters.
 
 ```json
 { "status": "ok", "message": "", "data": { "items": [
@@ -338,6 +340,17 @@ Client models always report `limits.maxFilesPerMessage = 0` and `limits.maxImage
 `{ "availableEfforts": ["low","medium","high"], "defaultEffort": "medium" }`; it is omitted
 otherwise.
 
+The envelope also carries `titleGeneration`, which tells the SPA whether it should generate a
+conversation title in the browser:
+
+```json
+{ "titleGeneration": { "configured": true } }
+```
+
+`configured: true` means a title model is set in Platform Settings and the server titles every
+conversation, including browser-executed ones, so the browser must not. `false` means the browser
+may title a local conversation itself.
+
 ---
 
 ## 5. Conversations
@@ -349,7 +362,7 @@ Creates a new conversation thread bound to a specific model.
 **Request body:**
 | Field | Value type | Required | Description |
 |---|---|---|---|
-| `modelId` | string (UUIDv7) | Yes | Target AI model identifier. |
+| `modelId` | string (UUIDv7) | Yes | Target AI model identifier. Must be active and visible; hidden models cannot start a conversation (`409 model_unavailable`). |
 | `title` | string \| null | No | Optional conversation title (defaults to `"New conversation"` if null/omitted). |
 
 ```json
@@ -362,6 +375,20 @@ Creates a new conversation thread bound to a specific model.
     "createdAt": "…", "modelLocked": false } }
 ```
 `modelLocked` becomes `true` after the first message (`422 model_unavailable` if the model is not usable).
+
+**Automatic titles.** When the first message of a conversation is sent, the platform schedules an
+asynchronous title generation. The platform first tries the provider and model configured in the
+title generation setting (§12.3); when none is configured, unavailable, or failing, it tries the
+conversation's own chat model (server-executed text models only). Both attempts share one
+30-second provider budget and never delay the first message. The winning title — or, when no
+eligible model produces one, the first prompt truncated to 200 characters — is written back only
+if the conversation still carries the default `"New conversation"` title and is not deleted, so a
+title the user renamed manually is never overwritten.
+
+The configured title model applies to browser-executed conversations too: the server generates
+their title, so it does not wait for the browser. Only when no title model is configured does the
+SPA title a local conversation itself (§6.4.3), and the server then writes the prompt fallback
+after a 120-second grace period.
 
 ### 5.2 `GET /api/conversations`
 
@@ -390,7 +417,18 @@ Retrieves details and status of a specific conversation thread by ID.
 | `id` | string (UUIDv7) | Yes | Unique ID of the target conversation. |
 
 Conversation detail (same shape as 5.1 plus `messageCount`, `lastMessageAt`) inside `data`.
-`404` for another user's conversation (never `403`).
+`404` for another user's conversation (never `403`). It also carries `model`: the conversation's
+model in the §4.1 wire shape, present even when the model is now hidden, so the chat can render its
+name and capabilities. `model` is `null` only when the model row no longer exists.
+`modelLocked` is `true` once the first message exists; the model cannot change afterwards.
+
+Browser-executed conversations also carry `localCompaction` — the summary the browser generated for
+older turns, or `null` when none exists. It is conversation state, not a message: `GET /messages`
+never returns it.
+
+```json
+"localCompaction": { "summary": "…", "throughSeq": 42 }
+```
 
 ### 5.4 `PATCH /api/conversations/:id`
 
@@ -460,6 +498,7 @@ Lists messages and message parts for a conversation thread with backward sequenc
 
 Message `status`: `streaming | complete | incomplete | failed`.
 File `status`: `available | processing | expired | missing` (`expired`/`missing` → no `downloadUrl`).
+`file.name` is the real download name; generated files keep the provider filename with its extension.
 
 **Part types (wire):**
 
@@ -468,7 +507,7 @@ File `status`: `available | processing | expired | missing` (`expired`/`missing`
 | `text` | `text`, `format` (`markdown`) |
 | `image` | `origin` (`user`\|`assistant`), `file` |
 | `document` | `file` (extracted text is never returned inline) |
-| `generated_file` | `origin`, `file` |
+| `generated_file` | `origin`, `file` (`file.name` is the download filename) |
 | `compaction` | `provider`, `compacted: true` — a subtle "context compacted" divider; the provider payload is never sent |
 | `structured` (P2) | `data` |
 | reserved: `tool_call`, `tool_result`, `reasoning` | ignored by clients that don't know them |
@@ -660,14 +699,96 @@ Stores the assistant answer produced in the browser for the user message `mid`.
                           "createdAt": "…", "parts": [ … ] } } }
 ```
 
-**Idempotency semantics** (both endpoints): same key + same payload → the original response is
-replayed with `Idempotency-Replayed: true`; same key + different payload →
+**Idempotency semantics** (the idempotent endpoints): same key + same payload → the original
+response is replayed with `Idempotency-Replayed: true`; same key + different payload →
 `422 idempotency_key_reuse`; keys expire after 24 h.
 
 **Errors:** `404 not_found` (conversation or user message not owned by the caller),
 `409 conflict` (the user message is no longer the latest turn in the conversation),
 `422 unsupported_for_model` (the conversation's model runs on the server),
 `422 invalid_request`, `422 idempotency_key_reuse`, `429 rate_limited`.
+
+#### 6.4.3 `POST /api/conversations/:id/title/local`
+
+Stores the title the browser-generated model produced for a browser-executed conversation. The
+browser generates it in parallel with the first answer, so the sidebar stops showing
+`New conversation` before the server's delayed prompt fallback is due.
+
+**Path parameters:**
+| Parameter | Value type | Required | Description |
+|---|---|---|---|
+| `id` | string (UUIDv7) | Yes | Conversation ID. |
+
+**Request headers:**
+| Header | Value type | Required | Description |
+|---|---|---|---|
+| `X-CSRF-Token` | string | Yes | Stateless CSRF verification token. |
+
+**Request body:**
+| Field | Value type | Required | Description |
+|---|---|---|---|
+| `title` | string | Yes | Generated title (1–400 characters; normalized server-side to ≤ 200). |
+
+```json
+{ "title": "Rencana perjalanan ke Kyoto" }
+```
+
+`200`:
+```json
+{ "status": "ok", "message": "Title saved." }
+```
+
+The write is conditional: it applies only while the conversation still has the default title and is
+not deleted, so a manual rename always wins. Saving a title for a conversation that is already
+titled is a no-op, not an error. There is no idempotency key — repeating the call is harmless.
+
+**Errors:** `404 not_found` (conversation not owned by the caller), `422 unsupported_for_model`
+(the conversation's model runs on the server), `422 invalid_request`, `429 rate_limited`.
+
+#### 6.4.4 `POST /api/conversations/:id/local-compaction` — idempotent
+
+Stores the summary a browser-executed model produced for its older turns. It is conversation state,
+not a message: later local turns send only messages with `seq > throughSeq` and prepend the summary
+as a system message, so `GET /messages` and its ordering never change.
+
+**Path parameters:**
+| Parameter | Value type | Required | Description |
+|---|---|---|---|
+| `id` | string (UUIDv7) | Yes | Conversation ID. |
+
+**Request headers:**
+| Header | Value type | Required | Description |
+|---|---|---|---|
+| `Idempotency-Key` | string (UUIDv7) | Yes | Unique idempotency key. |
+| `X-CSRF-Token` | string | Yes | Stateless CSRF verification token. |
+
+**Request body:**
+| Field | Value type | Required | Description |
+|---|---|---|---|
+| `summary` | string | Yes | Summary text (1–4000 characters). |
+| `throughSeq` | integer | Yes | `seq` of a completed assistant message; everything at or below it is replaced by the summary. Must be greater than the stored anchor. |
+
+Unknown body fields are rejected (`400 invalid_request`).
+
+```json
+{ "summary": "Pengguna merencanakan perjalanan tiga hari ke Kyoto. Anggaran 2 juta.", "throughSeq": 42 }
+```
+
+`200`:
+```json
+{ "status": "ok", "message": "Local compaction saved.", "data": {
+    "localCompaction": { "summary": "…", "throughSeq": 42, "updatedAt": "…" } } }
+```
+
+The anchor is validated as an existing, complete, non-superseded assistant message that leaves the
+two most recent messages in the prompt. The write is a compare-and-set: an anchor at or below the
+stored one changes nothing and returns `409 conflict`, so a delayed write can never move the anchor
+backwards.
+
+**Errors:** `404 not_found` (conversation not owned by the caller),
+`409 conflict` (the anchor is not newer than the stored one, or the same key is still being saved),
+`422 unsupported_for_model` (the conversation's model runs on the server),
+`400 invalid_request` (bad summary or anchor), `422 idempotency_key_reuse`, `429 rate_limited`.
 
 ---
 
@@ -750,7 +871,7 @@ data: {"finishReason":"stop","usage":{"inputTokens":18250,"outputTokens":1190,"q
 | `tool.started` | `{partId, toolCallId, tool, command?}` | tool execution starting (e.g. `bash_code_execution`, `web_search`); `command` is present when the tool input carries one |
 | `tool.delta` | `{partId, toolCallId, delta}` | streaming tool output (stdout/stderr) |
 | `tool.completed` | `{partId, toolCallId, status}` | tool finished (`success \| error`) |
-| `part.completed` | `{partId, status, fileId?, downloadUrl?}` | binary frames (images, generated files) only after ArtifactSink stores the file |
+| `part.completed` | `{partId, status, fileId?, downloadUrl?, name?}` | binary frames (images, generated files) only after ArtifactSink stores the file; `name` is the resolved download filename |
 | `progress` | `{stage, percent?}` | job-style generations |
 | `usage.updated` | `{inputTokens, outputTokens}` | optional live meter |
 | `generation.completed` | `{finishReason, usage:{input,output,quotaTokens}, remainingQuota}` | terminal ✅ |
@@ -850,6 +971,10 @@ Deletes an **unattached** upload (reserved / deferred to P1; unattached uploads 
 
 Streams the blob (uploaded or generated). Owner-only — admins are **not** exempt.
 - Validated images: `Content-Disposition: inline`; everything else `attachment`.
+- The filename is the attachment's real download name (generated files keep the provider filename,
+  e.g. `sales_quotation_vs_sales_order.md`), emitted as both `filename="…"` and `filename*=UTF-8''…`.
+- File names are sanitized to letters, numbers, dot, dash, underscore and brackets; emoji and other
+  symbols are removed.
 - Also: `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`,
   `Content-Security-Policy: sandbox; default-src 'none'`, supports `Range`.
 - `404` if not owner, `410`/part `status: expired` if the TTL passed.
@@ -1479,14 +1604,15 @@ environment variable** that holds it.
 
 `config.dialect` declares what the deployment actually implements. It is optional: the server
 derives a conservative default from `adapter` + `baseUrl` (a non-first-party `baseUrl` disables
-Responses, containers, compaction, prompt caching and native PDF input). The model catalogue is
-**always** attempted for the `openai`, `anthropic` and `gemini` adapters — a missing catalogue
-endpoint is detected at request time (`404`/`405`), not assumed from the base URL. Override only
-the keys that differ:
+Responses, chat-turn image rendering, containers, compaction, prompt caching and native PDF input).
+The model catalogue is **always** attempted for the `openai`, `anthropic` and `gemini` adapters — a
+missing catalogue endpoint is detected at request time (`404`/`405`), not assumed from the base URL.
+Override only the keys that differ:
 
 ```json
 { "config": { "dialect": {
     "responses": false,
+    "imageTool": false,
     "modelCatalogue": false,
     "containers": false,
     "serverCompaction": false,
@@ -1520,7 +1646,7 @@ the keys that differ:
     { "id": "0192…", "key": "anthropic", "displayName": "Anthropic", "adapter": "anthropic",
       "baseUrl": null, "secretRef": "ANTHROPIC_API_KEY", "status": "active",
       "config": { "maxConcurrency": 8 }, "configVersion": 4, "updatedAt": "2026-10-08T09:00:00Z",
-      "dialect": { "chat": true, "responses": true, "modelCatalogue": true, "healthProbe": "models",
+      "dialect": { "chat": true, "responses": true, "imageTool": true, "modelCatalogue": true, "healthProbe": "models",
         "files": { "download": true, "delete": true }, "containers": true,
         "serverCompaction": true, "promptCaching": true, "reasoning": "native",
         "documentInput": { "pdf": "native" },
@@ -1546,6 +1672,8 @@ the keys that differ:
 ```
 Hard delete of a provider row (empty envelope). `404 not_found` when the provider does not exist.
 `409 conflict` when any model still references the provider — the models must be deleted or moved first.
+`409 conflict` when the provider is the one configured for conversation title generation (§12.3) —
+clear the setting first.
 Writes an `audit_logs` row (`action: "provider.delete"`) and invalidates the registry cache.
 
 ### 11.2 Models (`GET /api/admin/models`, `POST /api/admin/models`, `PATCH /api/admin/models/:id`, `DELETE /api/admin/models/:id`)
@@ -1577,7 +1705,7 @@ Writes an `audit_logs` row (`action: "provider.delete"`) and invalidates the reg
 request with `400 invalid_request` (one entry per offending field in `details.fields`) when the
 provider cannot serve a declared feature: `documentGeneration` needs `containers`, `compaction` needs
 `serverCompaction`, `promptCaching` needs `promptCaching`, `reasoning` needs a non-`none` mode,
-`imageGeneration.mode: "tool"` needs `responses`, and `documents.pdf` needs native PDF input. The
+`imageGeneration.mode: "tool"` needs `imageTool`, and `documents.pdf` needs native PDF input. The
 same check runs when a provider's `baseUrl`/`config.dialect` is patched against its existing models.
 
 **Provider-hosted tool keys inside `config`:**
@@ -1609,6 +1737,7 @@ same check runs when a provider's `baseUrl`/`config.dialect` is patched against 
     "id": "0192…", "providerId": "0192…", "key": "claude-sonnet-3-5",
     "apiModelId": "claude-3-5-sonnet-20241022", "displayName": "Claude 3.5 Sonnet",
     "description": "High intelligence, fast multimodal model", "status": "disabled",
+    "visible": true,
     "capabilities": { "streaming": true, "vision": true, "documents": { "pdf": true },
                       "contextWindow": 200000, "maxOutputTokens": 8192, "schemaVersion": 1 },
     "contextWindow": 200000, "maxOutputTokens": 8192, "defaultMaxOutputTokens": 4096,
@@ -1633,7 +1762,8 @@ same check runs when a provider's `baseUrl`/`config.dialect` is patched against 
     "items": [
       { "id": "0192…", "providerId": "0192…", "key": "claude-sonnet-3-5",
         "apiModelId": "claude-3-5-sonnet-20241022", "displayName": "Claude 3.5 Sonnet",
-        "status": "active", "capabilities": { "streaming": true, "vision": true, "documents": { "pdf": true },
+        "status": "active", "visible": true,
+        "capabilities": { "streaming": true, "vision": true, "documents": { "pdf": true },
                                               "contextWindow": 200000, "maxOutputTokens": 8192, "schemaVersion": 1 },
         "contextWindow": 200000, "maxOutputTokens": 8192, "defaultMaxOutputTokens": 4096,
         "quotaWeight": 1.0, "sortOrder": 1 }
@@ -1651,6 +1781,14 @@ same check runs when a provider's `baseUrl`/`config.dialect` is patched against 
 The `defaultMaxOutputTokens ≤ maxOutputTokens` invariant is only enforced when the request touches
 either field, so a status-only `PATCH` is never rejected on account of stored values.
 
+`visible` (create and `PATCH`, default `true`) controls whether the model appears in `GET /api/models`.
+Setting it `false` hides the model from the chat composer and blocks new conversations on it
+(`409 model_unavailable`), while existing conversations keep using it. Hiding is never refused for a
+model that the title or image settings reference.
+
+`409 conflict` when the model is the one configured for conversation title generation (§12.3) and
+the request would disable it — clear the setting first.
+
 `DELETE /api/admin/models/:id` (`200`):
 ```json
 { "status": "ok", "message": "Model deleted." }
@@ -1658,6 +1796,8 @@ either field, so a status-only `PATCH` is never rejected on account of stored va
 Hard delete of a model row (empty envelope). `404 not_found` when the model does not exist.
 `409 conflict` when conversations or generation jobs still reference the model — those rows pin the
 model by foreign key and cannot be repointed, so the model must be disabled instead.
+`409 conflict` when the model is the one configured for conversation title generation (§12.3) —
+clear the setting first.
 Writes an `audit_logs` row (`action: "model.delete"`) and invalidates the registry cache.
 
 ### 11.3 Model Prices (`GET /api/admin/models/:id/prices`, `POST /api/admin/models/:id/prices`)
@@ -1854,10 +1994,43 @@ Returns current settings with metadata (`version`, `updatedAt`, `updatedBy`).
       "version": 1,
       "updatedAt": "2026-10-29T08:00:00.000Z",
       "updatedBy": null
+    },
+    "imageGeneration": {
+      "value": { "schemaVersion": 1, "gemini": {}, "openai": {} },
+      "version": 1,
+      "updatedAt": "2026-10-29T08:00:00.000Z",
+      "updatedBy": null
+    },
+    "titleGeneration": {
+      "value": { "schemaVersion": 1, "providerId": null, "modelId": null },
+      "providers": [
+        {
+          "id": "0192a6b1-0000-7000-8000-000000000010",
+          "key": "openai",
+          "displayName": "OpenAI"
+        }
+      ],
+      "models": [
+        {
+          "id": "0192a6b1-0000-7000-8000-000000000020",
+          "providerId": "0192a6b1-0000-7000-8000-000000000010",
+          "providerLabel": "OpenAI",
+          "displayName": "GPT-4o",
+          "apiModelId": "gpt-4o-2024-08-06"
+        }
+      ],
+      "version": 1,
+      "updatedAt": "2026-10-29T08:00:00.000Z",
+      "updatedBy": null
     }
   }
 }
 ```
+
+`titleGeneration.providers` and `titleGeneration.models` are the selectable options for the admin UI,
+derived from the model registry: only models that are `active`, run on the server (browser-local
+models are excluded) and answer with text are eligible. The list is read-only here; options are
+selected by id through `PATCH`.
 
 #### 12.3.2 `PATCH /api/admin/settings`
 Updates one or more settings fields. Each modified field writes an audit log (`action: "settings.update"`).
@@ -1869,6 +2042,12 @@ Updates one or more settings fields. Each modified field writes an audit log (`a
 | `quotaTimezone` | string | No | Valid IANA time zone identifier (e.g. `Asia/Jakarta`). |
 | `attachments` | object | No | Object with `maxBytesPerFile`, `maxFilesPerRequest`, `retentionHours`, `providerFileRetentionDays` (1–365, default 30 — lifetime of provider-hosted file copies; OpenAI persists `user_data` until deleted, Anthropic until deleted or expired, Gemini is fixed at 48 h). |
 | `security` | object | No | Object with `sessionIdleMinutes`, `loginMaxFailures`, `loginLockoutMinutes`. |
+| `imageGeneration` | object | No | Object with `schemaVersion`, `gemini.modelKey`, `openai.modelKey` — the models used to render images. |
+| `titleGeneration` | object | No | Object with `schemaVersion`, `providerId`, `modelId` — the provider and model that title conversations. Both ids must be set together or both left `null`. |
+
+`titleGeneration.providerId` and `titleGeneration.modelId` must reference a pair returned in
+`GET /api/admin/settings`; otherwise the update is rejected with `400 invalid_request`. When both
+are `null` the feature is off and conversations keep their first-prompt title.
 
 `200`: Returns updated settings payload formatted as above.
 
@@ -1954,7 +2133,7 @@ Errors after a stream has started cannot change the HTTP status: they arrive as 
 | Per IP (unauthenticated + auth endpoints) | 60 req/min; login **10 req/min** |
 | Per user — general API | 300 req/min |
 | Per user — `POST …/messages` | 20/min (plus the concurrency limit) |
-| Per user — `POST …/messages/local`, `POST …/messages/:mid/local-reply` | 20/min |
+| Per user — `POST …/messages/local`, `POST …/messages/:mid/local-reply`, `POST …/title/local`, `POST …/local-compaction` | 20/min |
 | Per user — uploads | 30/min, 100 MB/10 min |
 | Per provider — concurrent upstream calls | configured per provider |
 

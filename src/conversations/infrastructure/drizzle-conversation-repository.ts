@@ -36,6 +36,16 @@ const conversationColumns = {
   deletedAt: conversations.deletedAt,
 } as const;
 
+const conversationReadColumns = {
+  ...conversationColumns,
+  // Drizzle renders the outer id unqualified inside the subquery, where it would bind to jobs.id.
+  titleGenerationPending: sql<boolean>`(${conversations.title} = 'New conversation' AND EXISTS (
+    SELECT 1 FROM jobs
+    WHERE dedupe_key = 'conversation-title:' || conversations.id::text
+      AND status IN ('queued', 'running')
+  ))`,
+};
+
 const messageColumns = {
   id: messages.id,
   conversationId: messages.conversationId,
@@ -67,6 +77,7 @@ interface ConversationRow {
   userId: string;
   modelId: string;
   title: string;
+  titleGenerationPending?: boolean;
   messageCount: number;
   localSummary: string | null;
   localSummaryThroughSeq: number | null;
@@ -110,11 +121,13 @@ function metadataString(metadata: unknown, key: string): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-function toConversation(row: ConversationRow): Conversation {  return {
+function toConversation(row: ConversationRow): Conversation {
+  return {
     id: row.id,
     userId: row.userId,
     modelId: row.modelId,
     title: row.title,
+    titleGenerationPending: row.titleGenerationPending ?? false,
     messageCount: row.messageCount,
     ...(row.localSummary !== null && row.localSummaryThroughSeq !== null
       ? { localCompaction: { summary: row.localSummary, throughSeq: Number(row.localSummaryThroughSeq) } }
@@ -178,7 +191,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
     }
 
     const rows = await runDb(tx)
-      .select(conversationColumns)
+      .select(conversationReadColumns)
       .from(conversations)
       .where(and(...conditions))
       .orderBy(desc(sortKey), desc(conversations.id))
@@ -195,7 +208,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
     tx?: TransactionContext,
   ): Promise<Conversation | null> {
     const rows = await runDb(tx)
-      .select(conversationColumns)
+      .select(conversationReadColumns)
       .from(conversations)
       .where(
         and(
@@ -210,7 +223,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
 
   async findById(id: string, tx?: TransactionContext): Promise<Conversation | null> {
     const rows = await runDb(tx)
-      .select(conversationColumns)
+      .select(conversationReadColumns)
       .from(conversations)
       .where(and(eq(conversations.id, id), isNull(conversations.deletedAt)))
       .limit(1);
@@ -361,7 +374,13 @@ export class DrizzleConversationRepository implements ConversationRepository {
     await runDb(tx)
       .update(conversations)
       .set({ title, updatedAt: new Date() })
-      .where(and(eq(conversations.id, id), eq(conversations.title, 'New conversation')));
+      .where(
+        and(
+          eq(conversations.id, id),
+          eq(conversations.title, 'New conversation'),
+          isNull(conversations.deletedAt),
+        ),
+      );
   }
 
   async insertMessage(message: Message, tx?: TransactionContext): Promise<Message> {

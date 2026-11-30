@@ -154,8 +154,8 @@ export interface NormalizedChatRequest {
         readonly imageGeneration?: { readonly model?: string };
       }
     | undefined;
-  /** Reasoning depth for this turn; absent when the model has no reasoning capability. */
-  readonly reasoningEffort?: ReasoningEffort | undefined;
+  /** Reasoning depth for this turn; `none` turns it off. Absent when the model cannot reason. */
+  readonly reasoningEffort?: ReasoningEffort | 'none' | undefined;
   readonly tools?: never;
   readonly metadata: { readonly userIdHash: string };
   /** Container sandbox request for code execution and file generation. */

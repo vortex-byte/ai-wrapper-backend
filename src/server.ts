@@ -40,6 +40,7 @@ function boot(): void {
 
   if (config.ROLE === 'worker' || config.ROLE === 'all') {
     services.jobRunner.start(config.JOB_POLL_INTERVAL_MS, config.JOB_POLL_INTERVAL_IDLE_MS);
+    services.titleJobRunner.start(config.JOB_POLL_INTERVAL_MS, config.JOB_POLL_INTERVAL_IDLE_MS);
     services.scheduler.start();
     logger.info({ role: config.ROLE, env: config.NODE_ENV }, 'worker started');
   }
@@ -52,6 +53,10 @@ function boot(): void {
 
     setShuttingDown(true);
     services.orchestrator.isDraining = true;
+    // Stop claiming new jobs immediately so a long lane cannot extend the drain window;
+    // the in-flight poll cycle (at most one title job) is awaited in the worker block below.
+    void services.jobRunner.stop();
+    void services.titleJobRunner.stop();
 
     const drainMs = config.SHUTDOWN_DRAIN_SECONDS * 1_000;
     logger.info({ signal, drainSeconds: config.SHUTDOWN_DRAIN_SECONDS }, 'shutting down');
@@ -93,6 +98,7 @@ function boot(): void {
       }
       try {
         await services.jobRunner.stop();
+        await services.titleJobRunner.stop();
       } catch (error) {
         logger.error({ err: error }, 'error stopping job runner');
       }

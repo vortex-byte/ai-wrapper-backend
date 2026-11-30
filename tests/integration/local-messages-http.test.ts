@@ -345,6 +345,82 @@ describe('Local (browser-executed) message persistence (real PostgreSQL)', () =>
     });
   });
 
+  it('schedules the title job immediately when a title model is configured', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('local-title-now@corp.example');
+    const auth = await loginAs('local-title-now@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    const pool = getPool();
+    const providerId = Bun.randomUUIDv7();
+    await pool.query(
+      `INSERT INTO ai_providers (id, key, display_name, adapter, secret_ref, status)
+       VALUES ($1, $2, 'Title OpenAI', 'openai', 'OPENAI_API_KEY', 'active')`,
+      [providerId, `title-${providerId}`],
+    );
+    const titleModelId = Bun.randomUUIDv7();
+    await pool.query(
+      `INSERT INTO ai_models (id, provider_id, api_model_id, display_name, status,
+                              capabilities, context_window, max_output_tokens, default_max_output_tokens)
+       VALUES ($1, $2, 'gpt-4o-mini', 'GPT-4o mini', 'active', $3, 128000, 4096, 2048)`,
+      [titleModelId, providerId, JSON.stringify(SERVER_CAPABILITIES)],
+    );
+    await pool.query(
+      `INSERT INTO system_settings (key, value) VALUES ('titleGeneration.config', $1::jsonb)`,
+      [JSON.stringify({ schemaVersion: 1, providerId, modelId: titleModelId })],
+    );
+    services.registry.invalidate();
+
+    const turnRes = await localTurn(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: 'Plan a trip to Kyoto' }] },
+    });
+    expect(turnRes.status).toBe(201);
+
+    const jobs = await pool.query<{ run_at: Date }>(
+      'SELECT run_at FROM jobs WHERE dedupe_key = $1',
+      [`conversation-title:${convId}`],
+    );
+    expect(jobs.rows).toHaveLength(1);
+    const runAt = jobs.rows[0]?.run_at;
+    expect(runAt).toBeDefined();
+    // The server generates the title itself, so there is no grace period for the browser.
+    if (runAt !== undefined) {
+      expect(runAt.getTime()).toBeLessThan(Date.now() + 5_000);
+    }
+  });
+
+  it('keeps the default title and schedules a delayed prompt fallback on the first local turn', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('local-title@corp.example');
+    const auth = await loginAs('local-title@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    const turnRes = await localTurn(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: '  Plan a trip to Kyoto ' }] },
+    });
+    expect(turnRes.status).toBe(201);
+
+    const pool = getPool();
+    const row = await pool.query<{ title: string }>(
+      'SELECT title FROM conversations WHERE id = $1',
+      [convId],
+    );
+    expect(row.rows[0]?.title).toBe('New conversation');
+
+    const jobs = await pool.query<{ run_at: Date }>(
+      'SELECT run_at FROM jobs WHERE dedupe_key = $1',
+      [`conversation-title:${convId}`],
+    );
+    expect(jobs.rows).toHaveLength(1);
+    const runAt = jobs.rows[0]?.run_at;
+    expect(runAt).toBeDefined();
+    if (runAt !== undefined) {
+      expect(runAt.getTime()).toBeGreaterThan(Date.now() + 60_000);
+    }
+  });
+
   it('stores the browser-generated title for a local conversation', async () => {
     const modelId = await seedLocalModel();
     await seedUser('local-title-api@corp.example');

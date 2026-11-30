@@ -45,7 +45,7 @@ export class DrizzleJobQueue implements JobQueue {
   private readonly clock: Clock;
   private readonly idGen: IdGenerator;
 
-  constructor(clock: Clock, idGen: IdGenerator) {
+  constructor(clock: Clock, idGen: IdGenerator, private readonly titleLane = false) {
     this.clock = clock;
     this.idGen = idGen;
   }
@@ -116,8 +116,9 @@ export class DrizzleJobQueue implements JobQueue {
       due_jobs AS (
         SELECT id
         FROM jobs
-        WHERE (status = 'queued' AND run_at <= (now() + interval '100 milliseconds'))
-           OR (status = 'running' AND locked_at < (now() - interval '5 minutes') AND attempts < max_attempts)
+        WHERE ((status = 'queued' AND run_at <= (now() + interval '100 milliseconds'))
+           OR (status = 'running' AND locked_at < (now() - interval '5 minutes') AND attempts < max_attempts))
+          AND (type = 'conversation.title_generate') = $3
         ORDER BY run_at ASC
         LIMIT $1
         FOR UPDATE SKIP LOCKED
@@ -132,7 +133,7 @@ export class DrizzleJobQueue implements JobQueue {
                 locked_by, locked_at, last_error, dedupe_key, created_at, finished_at;
     `;
 
-    const result = await client.query(query, [limit, lockedBy]);
+    const result = await client.query(query, [limit, lockedBy, this.titleLane]);
     return (result.rows as JobRow[]).map((row) => toJob(row));
   }
 

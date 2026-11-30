@@ -50,6 +50,7 @@ function model(overrides: Partial<ModelRecord> = {}): ModelRecord {
     displayName: 'GPT',
     description: null,
     status: 'active',
+    visible: true,
     capabilities,
     contextWindow: 8_192,
     maxOutputTokens: 1_024,

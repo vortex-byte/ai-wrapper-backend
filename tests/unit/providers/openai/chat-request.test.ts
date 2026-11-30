@@ -84,6 +84,17 @@ describe('chat/request — request shape', () => {
     expect(params['temperature']).toBe(0.4);
   });
 
+  it('forwards a per-request none so the title path can disable reasoning', () => {
+    const req = makeOpenAIRequest({ temperature: 0.3 });
+    const params = buildRequest(
+      { ...req, reasoningEffort: 'none' },
+      buildMessages(req),
+    ) as Record<string, unknown>;
+
+    expect(params['reasoning_effort']).toBe('none');
+    expect(params['temperature']).toBe(0.3);
+  });
+
   it('exposes the same shape through the adapter port', () => {
     const adapter = new OpenAIAdapter(() => mockChatClient([]));
     const params = adapter.toProviderRequest(makeOpenAIRequest()) as Record<string, unknown>;

@@ -50,6 +50,9 @@ describe('image generation settings schema', () => {
       schemaVersion: 1,
       gemini: { modelKey: 'gemini-3-pro-image' },
     });
-    expect(value).toEqual({ schemaVersion: 1, gemini: { modelKey: 'gemini-3-pro-image' } });
+    expect(value).toEqual({
+      key: KNOWN_SETTINGS.imageGeneration,
+      value: { schemaVersion: 1, gemini: { modelKey: 'gemini-3-pro-image' } },
+    });
   });
 });

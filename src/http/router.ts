@@ -41,6 +41,7 @@ export function apiRouter(config: Config, services: Services): Hono<AppEnv> {
       auth: services.auth,
       config,
       rateLimiter: services.rateLimiter,
+      registry: services.registry,
     }),
   );
   api.route(

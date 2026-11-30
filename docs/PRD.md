@@ -178,9 +178,9 @@ For users it should feel like a modern AI chat app: pick a model, chat, attach f
 ### 6.2 Model & provider registry
 - **FR-MODEL-1 (P0)** Providers and models are rows, editable at runtime by super admins (no deploy).
 - **FR-MODEL-2 (P0)** Each model declares capabilities: streaming, vision, document types, image generation, document generation, system prompt support, tools (reserved), context window, max output tokens.
-- **FR-MODEL-3 (P0)** Model states: `active`, `disabled`.
+- **FR-MODEL-3 (P0)** Model states: `active`, `disabled`, plus a separate `visible` flag. A hidden model stays active: it cannot start a new conversation and is absent from the picker, but existing conversations on it keep working and it remains eligible as the title or image model.
 - **FR-MODEL-4 (P1)** Model visibility per division (allow-list rules).
-- **FR-MODEL-5 (P0)** `GET /models` returns only models the caller may use, with capabilities in normalized form — no provider names required by the UI beyond a display label.
+- **FR-MODEL-5 (P0)** `GET /models` returns only active, visible models the caller may use, with capabilities in normalized form — no provider names required by the UI beyond a display label.
 
 ### 6.3 Conversations & messages
 - **FR-CONV-1 (P0)** Create conversation with `modelId`; model is immutable once the first message exists (DB-enforced).
@@ -188,7 +188,7 @@ For users it should feel like a modern AI chat app: pick a model, chat, attach f
 - **FR-CONV-3 (P0)** Messages consist of ordered **parts** (text, image, document, generated_file; reserved: tool_call, tool_result, reasoning).
 - **FR-CONV-4 (P0)** At most one active generation per conversation.
 - **FR-CONV-5 (P0)** Retry a failed/cancelled generation for the same user message.
-- **FR-CONV-6 (P0)** Auto-generated conversation title (from first user message, truncated; LLM-generated titles are P2 because they consume quota).
+- **FR-CONV-6 (P0)** Auto-generated conversation title. Default: the first user message, truncated. When a super admin configures a provider + model for title generation (`system_settings`, §20.1), the platform summarizes the first message into a short title asynchronously; when no title model is configured or it fails, the conversation's own chat model is tried next, and any failure falls back to the truncated first message. The first message is never delayed, a title the user renamed manually is never overwritten. Title generation does not consume the user's conversational quota. When a title model is configured it titles every conversation, including browser-executed ones, so the SPA does not title those itself. Only when no title model is configured does a browser-executed conversation title itself with its local model, in parallel with the first answer, and post the result back; the server then writes the truncated first message as a delayed fallback, so a title the browser delivered first is kept.
 
 ### 6.4 Generation & streaming
 - **FR-GEN-1 (P0)** `POST /conversations/:id/messages` creates user message + generation atomically (idempotent) and returns immediately.
@@ -1785,9 +1785,11 @@ The platform implements a **two-tier administrative model**:
 | **Errors** | View sanitized system `error_events` across all providers and components | ❌ | ✅ | P1 |
 | **Audit** | Search platform-wide `audit_logs` | ❌ | ✅ | P0 |
 | **Settings** | Edit system prompt, file limits, retention windows, `quota.timezone` (versioned) | ❌ | ✅ | P1 |
+| | Pick the provider + model that titles conversations; both are selected together or not at all | ❌ | ✅ | P2 |
 
 **Safeguards & privilege boundaries:**
 - **Last super admin protection:** The system strictly blocks disabling, demoting, or soft-deleting the last active `super_admin` (`409 conflict`).
+- **Title generation protection:** The provider and model configured for conversation title generation cannot be disabled or deleted (`409 conflict`) while the setting references them; clear the setting first.
 - **Division admin isolation:**
   - A user with `role = 'admin'` must have `division_id IS NOT NULL` (enforced by DB check constraint `users_admin_division_check`).
   - Division admins cannot view, create, edit, or reset passwords for users in other divisions or unassigned users; attempting to access a user outside the caller's division returns **404** (not 403, preventing account existence discovery).

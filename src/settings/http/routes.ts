@@ -14,6 +14,9 @@ import type { ModelRegistry } from '@/providers/ports/model-registry.ts';
 import type { RegistryRepository } from '@/providers/ports/registry-repository.ts';
 import { validateImageGenerationConfig } from '@/providers/application/image-generation-config.ts';
 import {
+  listTitleGenerationOptions,
+} from '@/providers/application/title-generation-config.ts';
+import {
   syncImageModelCatalog,
   type SyncImageModelDeps,
 } from '@/providers/application/image-model-sync.ts';
@@ -25,6 +28,7 @@ import {
   type AttachmentsConfig,
   type ImageGenerationConfig,
   type SecurityConfig,
+  type TitleGenerationConfig,
 } from '../domain/settings.ts';
 import { UpdatePlatformSettingsBodySchema } from './schemas.ts';
 
@@ -54,7 +58,7 @@ export function settingsRoutes(deps: SettingsRoutesDeps): Hono<AppEnv> {
   routes.use('*', requireSuperAdmin());
 
   routes.get('/settings', async (c) => {
-    const data = await buildSettingsView(settings);
+    const data = await buildSettingsView(settings, deps.registry);
     return c.json(ok(data));
   });
 
@@ -114,27 +118,40 @@ export function settingsRoutes(deps: SettingsRoutesDeps): Hono<AppEnv> {
       await syncImageModelCatalog(sync, body.imageGeneration);
     }
 
-    const data = await buildSettingsView(settings);
+    if (body.titleGeneration !== undefined) {
+      await settings.set({
+        key: KNOWN_SETTINGS.titleGeneration,
+        value: body.titleGeneration,
+        actorUserId: caller.user.id,
+        meta,
+      });
+    }
+
+    const data = await buildSettingsView(settings, deps.registry);
     return c.json(ok(data, 'Platform settings updated.'));
   });
 
   return routes;
 }
 
-async function buildSettingsView(settings: SettingsService) {
+async function buildSettingsView(settings: SettingsService, registry: ModelRegistry) {
   const [
     systemPromptSetting,
     quotaTimezoneSetting,
     attachmentsSetting,
     securitySetting,
     imageGenerationSetting,
+    titleGenerationSetting,
   ] = await Promise.all([
     settings.get<string>(KNOWN_SETTINGS.systemPrompt),
     settings.get<string>(KNOWN_SETTINGS.quotaTimezone),
     settings.get<AttachmentsConfig>(KNOWN_SETTINGS.attachments),
     settings.get<SecurityConfig>(KNOWN_SETTINGS.security),
     settings.get<ImageGenerationConfig>(KNOWN_SETTINGS.imageGeneration),
+    settings.get<TitleGenerationConfig>(KNOWN_SETTINGS.titleGeneration),
   ]);
+
+  const titleGenerationOptions = await listTitleGenerationOptions(registry);
 
   return {
     systemPrompt: {
@@ -166,6 +183,14 @@ async function buildSettingsView(settings: SettingsService) {
       version: imageGenerationSetting?.version ?? 0,
       updatedAt: imageGenerationSetting?.updatedAt.toISOString() ?? null,
       updatedBy: imageGenerationSetting?.updatedBy ?? null,
+    },
+    titleGeneration: {
+      value: titleGenerationSetting?.value ?? DEFAULT_SETTINGS.titleGeneration,
+      providers: titleGenerationOptions.providers,
+      models: titleGenerationOptions.models,
+      version: titleGenerationSetting?.version ?? 0,
+      updatedAt: titleGenerationSetting?.updatedAt.toISOString() ?? null,
+      updatedBy: titleGenerationSetting?.updatedBy ?? null,
     },
   };
 }

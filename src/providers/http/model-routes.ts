@@ -17,7 +17,9 @@ import type { SettingsLookup } from '@/settings/application/cached-settings-read
 import {
   KNOWN_SETTINGS,
   type ImageGenerationConfig,
+  type TitleGenerationConfig,
 } from '@/settings/domain/settings.ts';
+import { resolveTitleGenerationModel } from '../application/title-generation-config.ts';
 import {
   imageOutputSurface,
   type ImageOutputSurface,
@@ -30,7 +32,6 @@ export interface ModelRoutesDeps {
   readonly config: Config;
 }
 
-/** Model listing endpoint for authenticated users. */
 export function modelRoutes(deps: ModelRoutesDeps): Hono<AppEnv> {
   const { registry, settings, auth, config } = deps;
   const routes = new Hono<AppEnv>();
@@ -44,6 +45,10 @@ export function modelRoutes(deps: ModelRoutesDeps): Hono<AppEnv> {
       const imageGeneration =
         (await settings.get<ImageGenerationConfig>(KNOWN_SETTINGS.imageGeneration))?.value ??
         undefined;
+      const titleGeneration =
+        (await settings.get<TitleGenerationConfig>(KNOWN_SETTINGS.titleGeneration))?.value ??
+        undefined;
+      const titleModel = await resolveTitleGenerationModel(registry, titleGeneration);
       const surfaces = new Map<string, ImageOutputSurface>();
       await Promise.all(
         models.map(async (model) => {
@@ -57,6 +62,7 @@ export function modelRoutes(deps: ModelRoutesDeps): Hono<AppEnv> {
             const surface = surfaces.get(model.id);
             return toWireModel(model, surface === undefined ? null : surface);
           }),
+          titleGeneration: { configured: titleModel !== null },
         }),
       );
     },
@@ -90,7 +96,7 @@ export interface WireModel {
   readonly local: WireLocalModel | null;
 }
 
-/** The public model shape: no other row ids, no config, no secrets. */
+/** Public shape: no provider ids, config or secrets. */
 export function toWireModel(
   model: ModelRecord,
   imageOutput: ImageOutputSurface | null = null,

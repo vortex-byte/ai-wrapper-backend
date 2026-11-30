@@ -14,7 +14,7 @@ export class JobRunner {
   private pollIntervalMs = 1000;
   private pollIntervalIdleMs = 5000;
 
-  constructor(queue: JobQueue, runnerId: string) {
+  constructor(queue: JobQueue, runnerId: string, private readonly claimLimit = 5) {
     this.queue = queue;
     this.runnerId = runnerId;
   }
@@ -23,7 +23,7 @@ export class JobRunner {
     this.handlers.set(type, handler as JobHandler<never>);
   }
 
-  async pollOnce(limit = 5): Promise<number> {
+  async pollOnce(limit = this.claimLimit): Promise<number> {
     if (this.isStopping) return 0;
 
     let claimedJobs: Job[];

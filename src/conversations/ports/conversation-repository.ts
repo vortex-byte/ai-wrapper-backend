@@ -79,11 +79,7 @@ export interface ConversationRepository {
   ): Promise<{ userSeq: number; assistantSeq: number } | null>;
 
   /** Bump the title only when it is still the default (first-message auto-title). */
-  setTitleIfDefault(
-    id: string,
-    title: string,
-    tx?: TransactionContext,
-  ): Promise<void>;
+  setTitleIfDefault(id: string, title: string, tx?: TransactionContext): Promise<void>;
 
   /** Moves the anchor forward; `false` when the stored one is at or past it. */
   setLocalCompaction(input: SetLocalCompactionInput, tx?: TransactionContext): Promise<boolean>;
@@ -141,11 +137,7 @@ export interface ConversationRepository {
     tx?: TransactionContext,
   ): Promise<number>;
 
-  appendPartText(
-    partId: string,
-    chunk: string,
-    tx?: TransactionContext,
-  ): Promise<void>;
+  appendPartText(partId: string, chunk: string, tx?: TransactionContext): Promise<void>;
 
   listMessagesWithParts(
     query: ListMessagesQuery,

@@ -154,6 +154,7 @@ export const aiModels = pgTable('ai_models', {
   displayName: text('display_name').notNull(),
   description: text('description'),
   status: text('status').notNull().default('disabled'),
+  visible: boolean('visible').notNull().default(true),
   capabilities: jsonb('capabilities').notNull(),
   contextWindow: integer('context_window').notNull(),
   maxOutputTokens: integer('max_output_tokens').notNull(),

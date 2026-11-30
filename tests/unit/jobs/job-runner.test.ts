@@ -88,4 +88,17 @@ describe('JobRunner (Unit)', () => {
     expect(processed).toBe(1);
     expect(queue.failed[0]?.error).toContain('No handler registered for job type: unknown.type');
   });
+
+  it('honors the configured claim limit per poll cycle', async () => {
+    const queue = new FakeJobQueue();
+    const runner = new JobRunner(queue, 'runner-1', 1);
+    runner.registerHandler('noop', async () => {});
+
+    for (let i = 0; i < 3; i++) {
+      await queue.enqueue({ type: 'noop', payload: {} });
+    }
+
+    expect(await runner.pollOnce()).toBe(1);
+    expect(await runner.pollOnce(3)).toBe(2);
+  });
 });

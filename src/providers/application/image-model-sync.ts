@@ -46,6 +46,7 @@ async function materialize(
     displayName: entry.displayName,
     description: entry.description,
     status: 'active',
+    visible: true,
     capabilities: {
       ...imageModelCapabilities(),
       contextWindow: entry.contextWindow,

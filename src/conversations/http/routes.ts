@@ -15,6 +15,8 @@ import type { Conversation, MessagePart, MessageWithParts } from '../domain/conv
 import type { ConversationService } from '../application/conversation-service.ts';
 import type { MessageFileLookup, MessageFileSummary } from '../ports/message-file-lookup.ts';
 import type { SendService } from '@/generations/application/send-service.ts';
+import { toWireModel } from '@/providers/http/model-routes.ts';
+import type { ModelRegistry } from '@/providers/ports/model-registry.ts';
 import type { ClientMessageService } from '@/generations/application/client-message-service.ts';
 import {
   CreateConversationBodySchema,
@@ -39,11 +41,12 @@ export interface ConversationRoutesDeps {
   readonly auth: AuthService;
   readonly config: Config;
   readonly rateLimiter: RateLimiter;
+  readonly registry: ModelRegistry;
 }
 
 /** Every route is scoped to the signed-in user; another user's id yields `404 not_found`. */
 export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
-  const { conversations, send, clientMessages, files, auth, config, rateLimiter } = deps;
+  const { conversations, send, clientMessages, files, auth, config, rateLimiter, registry } = deps;
   const routes = new Hono<AppEnv>();
 
   const generationLimit = rateLimit(config, rateLimiter, {
@@ -88,14 +91,17 @@ export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
       modelId: body.modelId,
       title: body.title ?? null,
     });
-    return c.json(ok(toWireConversationDetail(conversation), 'Conversation created.'), 201);
+    return c.json(
+      ok(await toWireConversationDetail(conversation, registry), 'Conversation created.'),
+      201,
+    );
   });
 
   routes.get('/conversations/:id', async (c) => {
     const caller = c.get('auth');
     if (!caller) throw new AppError('unauthenticated');
     const conversation = await conversations.get(c.req.param('id'), caller.user.id);
-    return c.json(ok(toWireConversationDetail(conversation)));
+    return c.json(ok(await toWireConversationDetail(conversation, registry)));
   });
 
   routes.patch('/conversations/:id', async (c) => {
@@ -103,7 +109,9 @@ export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
     if (!caller) throw new AppError('unauthenticated');
     const body = await parseJsonBody(c, RenameConversationBodySchema);
     const conversation = await conversations.rename(c.req.param('id'), caller.user.id, body.title);
-    return c.json(ok(toWireConversationDetail(conversation), 'Conversation updated.'));
+    return c.json(
+      ok(await toWireConversationDetail(conversation, registry), 'Conversation updated.'),
+    );
   });
 
   routes.delete('/conversations/:id', async (c) => {
@@ -261,6 +269,7 @@ function toWireConversation(conversation: Conversation) {
   return {
     id: conversation.id,
     title: conversation.title,
+    titleGenerationPending: conversation.titleGenerationPending ?? false,
     modelId: conversation.modelId,
     messageCount: conversation.messageCount,
     lastMessageAt: conversation.lastMessageAt ? conversation.lastMessageAt.toISOString() : null,
@@ -268,12 +277,14 @@ function toWireConversation(conversation: Conversation) {
   };
 }
 
-function toWireConversationDetail(conversation: Conversation) {
+async function toWireConversationDetail(conversation: Conversation, registry: ModelRegistry) {
+  const model = await registry.getModel(conversation.modelId);
   return {
     ...toWireConversation(conversation),
     localCompaction: conversation.localCompaction ?? null,
     updatedAt: conversation.updatedAt.toISOString(),
     modelLocked: conversation.messageCount > 0,
+    model: model === null ? null : toWireModel(model),
   };
 }
 

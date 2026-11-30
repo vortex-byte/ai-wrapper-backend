@@ -5,8 +5,8 @@ import { AppError, isUniqueViolationOf } from '@/errors.ts';
 import { withTransaction } from '@/db/tx.ts';
 import { buildContext } from '@/context-builder/context-builder.ts';
 import type { ConversationRepository } from '@/conversations/ports/conversation-repository.ts';
-import type { Conversation, Message, MessagePart, MessageWithParts } from '@/conversations/domain/conversation.ts';
-import { deriveTitleFromText } from '@/conversations/domain/conversation.ts';
+import type { Message, MessagePart, MessageWithParts } from '@/conversations/domain/conversation.ts';
+import { applyConversationTitle } from './conversation-title.ts';
 import type { ModelRegistry, ResolvedModel } from '@/providers/ports/model-registry.ts';
 import { resolveDialect } from '@/providers/domain/dialect.ts';
 import type { NormalizedPart, ResolvedFile } from '@/providers/domain/pal.ts';
@@ -27,6 +27,7 @@ import {
   type ImageGenerationConfig,
   type ImageOutputOptions,
 } from '@/settings/domain/settings.ts';
+import type { JobQueue } from '@/jobs/ports/job-queue.ts';
 import type { GenerationRepository, GenerationRecord } from '../ports/generation-repository.ts';
 import type { QuotaPort } from '../ports/quota-port.ts';
 import type { GenerationEnqueuer, EnqueueGenerationInput } from '../ports/generation-enqueuer.ts';
@@ -208,6 +209,7 @@ export interface SendMessageDeps {
   readonly attachmentRepo?: AttachmentRepository | undefined;
   readonly finalizer?: Finalizer | undefined;
   readonly settings?: SettingsService | undefined;
+  readonly jobQueue?: JobQueue | undefined;
 }
 
 export type SendPartInput =
@@ -638,11 +640,20 @@ export function createSendService(deps: SendMessageDeps): SendService {
           generation = { ...generation, maxOutputTokens: effectiveMaxOutput };
         }
 
-        const firstText = firstUserText(conversation, textParts);
+        const firstText =
+          seqs !== null && seqs.userSeq === 1 ? textParts.map((part) => part.text).join('\n') : null;
         if (firstText !== null) {
-          await deps.conversations.setTitleIfDefault(
-            conversation.id,
-            deriveTitleFromText(firstText),
+          await applyConversationTitle(
+            {
+              conversations: deps.conversations,
+              ...(deps.jobQueue !== undefined ? { jobQueue: deps.jobQueue } : {}),
+            },
+            {
+              conversationId: conversation.id,
+              prompt: firstText,
+              requestId: input.requestId,
+              isFirstTurn: true,
+            },
             tx,
           );
         }
@@ -1180,18 +1191,9 @@ function clampMaxOutputTokens(
   return Math.max(1, Math.min(base, modelMax));
 }
 
-/** The auto-title only applies to the conversation's opening turn. */
-function firstUserText(
-  conversation: Conversation,
-  textParts: readonly { readonly type: 'text'; readonly text: string }[],
-): string | null {
-  if (conversation.messageCount > 0) return null;
-  return textParts.map((part) => part.text).join('\n');
-}
-
 async function readPlatformSystemPrompt(settings?: SettingsService): Promise<string | undefined> {
   if (!settings) return undefined;
-  const setting = await settings.get<string>('system.prompt');
+  const setting = await settings.get<string>(KNOWN_SETTINGS.systemPrompt);
   return setting?.value && typeof setting.value === 'string' && setting.value.trim().length > 0
     ? setting.value.trim()
     : undefined;

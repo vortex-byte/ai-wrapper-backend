@@ -127,6 +127,7 @@ export class GenerationManager {
           })
         : undefined;
 
+    let messageFinalized = false;
     // Explicit annotation: the hooks reference `run`, which would be circular for inference.
     const run: GenerationRun = new GenerationRun({
       generation: input.generation,
@@ -270,6 +271,7 @@ export class GenerationManager {
               updatedAt: this.clock.now(),
             },
           ]);
+          if (messageFinalized) return;
           await this.conversationRepo.updateMessage(input.assistantMessageId, {
             status: 'failed',
             finishReason: 'error',
@@ -301,6 +303,7 @@ export class GenerationManager {
                   ? { fallbackPartId: outcome.fallbackPartId }
                   : {}),
               });
+              messageFinalized = true;
             }
           } catch (err) {
             getLogger().error(

@@ -6,9 +6,17 @@ import type { ConversationRepository } from '@/conversations/ports/conversation-
 import type { Message, MessagePart } from '@/conversations/domain/conversation.ts';
 import type { ModelRegistry } from '@/providers/ports/model-registry.ts';
 import { isLocalAdapter } from '@/providers/domain/local-model.ts';
+import type { JobQueue } from '@/jobs/ports/job-queue.ts';
 import { normalizeGeneratedTitle } from '@/conversations/domain/title.ts';
+import { resolveTitleGenerationModel } from '@/providers/application/title-generation-config.ts';
+import type { SettingsService } from '@/settings/application/settings-service.ts';
+import { KNOWN_SETTINGS, type TitleGenerationConfig } from '@/settings/domain/settings.ts';
+import { applyConversationTitle } from './conversation-title.ts';
 import type { GenerationRepository } from '../ports/generation-repository.ts';
 import { toWireMessage, type WireMessage } from './wire-message.ts';
+
+export const LOCAL_TITLE_FALLBACK_DELAY_MS = 120_000;
+
 
 export interface LocalTextPartInput {
   readonly type: 'text';
@@ -85,6 +93,8 @@ export interface ClientMessageDeps {
   readonly registry: ModelRegistry;
   readonly clock: Clock;
   readonly idGen: IdGenerator;
+  readonly jobQueue?: JobQueue | undefined;
+  readonly settings?: SettingsService | undefined;
 }
 
 const USER_TURN_ENDPOINT = 'POST /api/conversations/:id/messages/local';
@@ -93,6 +103,15 @@ const LOCAL_COMPACTION_ENDPOINT = 'POST /api/conversations/:id/local-compaction'
 const MAX_LOCAL_SUMMARY_CHARS = 4000;
 
 export function createClientMessageService(deps: ClientMessageDeps): ClientMessageService {
+  async function titleModelConfigured(): Promise<boolean> {
+    const lookup = deps.settings;
+    if (lookup === undefined) return false;
+    const setting = await lookup.get<TitleGenerationConfig>(KNOWN_SETTINGS.titleGeneration);
+    const config = setting?.value;
+    if (config === undefined || config === null) return false;
+    return (await resolveTitleGenerationModel(deps.registry, config)) !== null;
+  }
+
   async function requireLocalConversation(userId: string, conversationId: string) {
     const conversation = await deps.conversations.findByIdForUser(conversationId, userId);
     if (conversation === null) {
@@ -163,7 +182,7 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
   return {
     async saveUserTurn(input) {
       const conversation = await requireLocalConversation(input.userId, input.conversationId);
-      assertTextOnly(input.parts);
+      const text = assertTextOnly(input.parts);
       const hash = requestHash({
         conversationId: input.conversationId,
         parts: input.parts.map((part) => ({ type: part.type, text: part.text })),
@@ -221,6 +240,26 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
 
         await deps.conversations.insertMessage(message, tx);
         await deps.conversations.insertParts(parts, tx);
+
+        if (seq === 1) {
+          const serverTitles = await titleModelConfigured();
+          await applyConversationTitle(
+            {
+              conversations: deps.conversations,
+              ...(deps.jobQueue !== undefined ? { jobQueue: deps.jobQueue } : {}),
+            },
+            {
+              conversationId: conversation.id,
+              prompt: text,
+              requestId: deps.idGen.uuidv7(),
+              isFirstTurn: true,
+              ...(serverTitles
+                ? {}
+                : { runAt: new Date(deps.clock.now().getTime() + LOCAL_TITLE_FALLBACK_DELAY_MS) }),
+            },
+            tx,
+          );
+        }
 
         const payload: LocalUserTurnPayload = {
           userMessage: toWireMessage(message, parts, null),

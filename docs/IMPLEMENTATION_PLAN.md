@@ -339,6 +339,15 @@ bun run dev
   - Dependency vulnerability audit (`bun audit`).
   - CI test verifying zero leaks of keys, passwords, session tokens, prompts, or file content in Winston logs and error stack traces.
   - _Audit result: 1 moderate advisory, `esbuild ≤ 0.24.2` (GHSA-67mh-4wv8-2f99, dev-server CORS), reached only through `drizzle-kit → @esbuild-kit/core-utils` and `vitest → tsx`. It is build/dev tooling that is never exposed at runtime; re-check after the next drizzle-kit/vitest upgrade. The redaction gate is `tests/unit/security/log-redaction.test.ts`._
+- [x] **M5.9 — AI-Generated Conversation Titles (admin-configured):**
+  - Super admin picks a provider + model in Platform Settings (`titleGeneration.config` in `system_settings`); both are selected together or not at all.
+  - The first message of a conversation schedules an asynchronous title job (`conversation.title_generate`); the title overwrites the default title only, so a manual rename always wins.
+  - Fallback order: configured title model, then the conversation's own server-executed chat model (both attempts share one 30-second provider budget), then the truncated first prompt. Title generation never consumes the user's conversational quota.
+  - The configured provider and model cannot be disabled or deleted (`409 conflict`) while the setting references them.
+  - The configured title model titles browser-executed conversations as well: the job is scheduled immediately (`GET /models` reports `titleGeneration.configured` so the SPA skips its own attempt).
+  - With no title model configured, a browser-executed conversation titles itself with its local model once the first answer has been saved, then posts the result to `POST /api/conversations/:id/title/local`; the server's queued prompt fallback is delayed by 120 s and only applies while the title is still the default. A model answer that normalizes to nothing falls back to the truncated first prompt.
+  - Title requests ask the model not to reason (WebLLM `extra_body.enable_thinking: false`, and the server strips a model-level `reasoningEffort`), and the budget is 512 tokens: a reasoning model that spends its whole budget thinking otherwise produces no title.
+  - _Implemented in `src/providers/application/title-generation-config.ts` (validation + option lists), `src/providers/application/title-generator.ts` (provider call), `src/generations/application/conversation-title.ts` (scheduling), and `src/jobs/application/handlers/conversation-title-handler.ts` (the queued job)._
 
 **Deliverables.** Two-tier admin APIs, reporting endpoints, Winston daily rotating JSON logging with error stack traces (metrics-free), rate limiting, security headers, retention jobs, load testing, and operations runbooks.
 
@@ -598,7 +607,8 @@ TLS is **mandatory**: the session cookie uses the `__Host-` prefix (Secure, Path
 **Caddy** (`/etc/caddy/Caddyfile`):
 ```caddyfile
 ai.corp.example {
-    encode zstd gzip
+    @not_sse not path /api/generations/*/stream
+    encode @not_sse zstd gzip
     request_body {
         max_size 35MB
     }
@@ -655,6 +665,19 @@ server { listen 80; server_name ai.corp.example; return 301 https://$host$reques
 sudo certbot --nginx -d ai.corp.example    # or use Caddy's automatic TLS
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+**SPA proxy hop.** The browser talks to the Next.js origin, so the SPA adds a second proxy layer in
+front of the API. `/api/generations/:id/stream` is served by a route handler
+(`app/api/generations/[id]/stream/route.ts`) that pipes the upstream body through untouched and owns
+the stream headers (`text/event-stream`, `no-cache, no-transform`, `X-Accel-Buffering: no`); the
+catch-all `/api/:path*` rewrite is declared under `fallback` so the route handler wins and everything
+else still reaches the API. That handler needs `API_INTERNAL_URL` pointing at the API root
+(`http://127.0.0.1:8080`; a trailing `/api` is tolerated). Verified on Next 16.4 against a slow
+upstream: tokens arrive one per second with `Transfer-Encoding: chunked` and no `Content-Encoding`,
+so neither hop buffers. The remaining buffer risk is compression — never gzip or zstd an
+`text/event-stream` response (the Caddy matcher above; nginx `gzip_types` must not list it) and keep
+`proxy_buffering off` / `flush_interval -1` in place. Symptom of a regression: the answer appears at
+once, only after the generation finished.
 
 **Requirement checks (§24.3):** no buffering on `/api/generations/*/stream`, read timeout ≥ 330 s, `client_max_body_size` ≈ 35 MB, forward `X-Request-Id` + real client IP from a **trusted** proxy list, HTTP/2 on.
 

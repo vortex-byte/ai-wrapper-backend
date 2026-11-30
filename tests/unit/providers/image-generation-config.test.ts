@@ -22,6 +22,7 @@ function model(overrides: Partial<ModelRecord> = {}): ModelRecord {
     displayName: 'Gemini 3 Flash',
     description: null,
     status: 'active',
+    visible: true,
     capabilities: {
       streaming: true,
       vision: true,

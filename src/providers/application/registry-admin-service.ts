@@ -76,6 +76,7 @@ export interface CreateModelInput {
   readonly displayName: string;
   readonly description?: string | null;
   readonly status?: ModelStatus;
+  readonly visible?: boolean;
   readonly capabilities: ModelCapabilities;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
@@ -92,6 +93,7 @@ export interface UpdateModelInput {
   readonly displayName?: string;
   readonly description?: string | null;
   readonly status?: ModelStatus;
+  readonly visible?: boolean;
   readonly capabilities?: PartialModelCapabilities;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
@@ -426,6 +428,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
               displayName: input.displayName,
               description: input.description ?? null,
               status: input.status ?? 'disabled',
+              visible: input.visible ?? true,
               capabilities,
               contextWindow,
               maxOutputTokens,
@@ -595,6 +598,7 @@ export function createRegistryAdminService(deps: RegistryAdminDeps): RegistryAdm
             ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
             ...(input.description !== undefined ? { description: input.description } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.visible !== undefined ? { visible: input.visible } : {}),
             ...(mergedCapabilities !== undefined ? { capabilities: mergedCapabilities } : {}),
             ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
             ...(input.maxOutputTokens !== undefined

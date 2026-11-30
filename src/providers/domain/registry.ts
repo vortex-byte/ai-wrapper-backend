@@ -1,7 +1,5 @@
 import type { ModelCapabilities } from './capabilities.ts';
 
-/** Registry records as the rest of the app sees them. */
-
 export type ProviderStatus = 'active' | 'disabled';
 export type ModelStatus = 'active' | 'disabled';
 
@@ -29,6 +27,8 @@ export interface ModelRecord {
   readonly displayName: string;
   readonly description: string | null;
   readonly status: ModelStatus;
+  /** Hidden models work in existing conversations but cannot start a new one. */
+  readonly visible: boolean;
   readonly capabilities: ModelCapabilities;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
@@ -40,28 +40,28 @@ export interface ModelRecord {
   readonly updatedAt: Date;
 }
 
-export function usableForNewConversation(model: Pick<ModelRecord, 'status'>): boolean {
-  return model.status === 'active';
+export function usableForNewConversation(
+  model: Pick<ModelRecord, 'status' | 'visible'>,
+): boolean {
+  return model.status === 'active' && model.visible;
 }
 
-/** Only active models can accept new messages in existing conversations. */
 export function sendableInExistingConversation(model: Pick<ModelRecord, 'status'>): boolean {
   return model.status === 'active';
 }
 
 export type ModelKind = 'chat' | 'image';
 
-/** Image models are materialized by the settings page and never offered in the model picker. */
 export function modelKind(model: Pick<ModelRecord, 'config'>): ModelKind {
   return model.config['kind'] === 'image' ? 'image' : 'chat';
 }
 
-/** Visible in `GET /models` for a new conversation: active models only (disabled hidden). */
-export function visibleInModelPicker(model: Pick<ModelRecord, 'status'>): boolean {
-  return model.status === 'active';
+export function visibleInModelPicker(
+  model: Pick<ModelRecord, 'status' | 'visible'>,
+): boolean {
+  return model.status === 'active' && model.visible;
 }
 
-/** A provider must be enabled for its models to be used at all. */
 export function providerEnabled(provider: Pick<ProviderRecord, 'status'>): boolean {
   return provider.status === 'active';
 }

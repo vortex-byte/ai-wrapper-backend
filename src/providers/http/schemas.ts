@@ -2,8 +2,6 @@ import { z } from 'zod';
 import { PartialModelCapabilitiesSchema } from '@/providers/domain/capabilities-schema.ts';
 import { ProviderConfigSchema } from '@/providers/domain/dialect.ts';
 
-/** Zod schemas for provider and model administration endpoints. */
-
 const ConfigSchema = z.record(z.string(), z.unknown());
 
 const ProviderStatusSchema = z.enum(['active', 'disabled']);
@@ -75,6 +73,7 @@ export const CreateModelBodySchema = z
     displayName: z.string().trim().min(1).max(128),
     description: z.string().trim().max(1024).nullable().optional(),
     status: ModelStatusSchema.optional(),
+    visible: z.boolean().optional(),
     capabilities: PartialModelCapabilitiesSchema.default({ imageGeneration: undefined }),
     contextWindow: z.number().int().positive().optional(),
     maxOutputTokens: z.number().int().positive().optional(),
@@ -97,6 +96,7 @@ export const UpdateModelBodySchema = z
     displayName: z.string().trim().min(1).max(128).optional(),
     description: z.string().trim().max(1024).nullable().optional(),
     status: ModelStatusSchema.optional(),
+    visible: z.boolean().optional(),
     capabilities: PartialModelCapabilitiesSchema.optional(),
     contextWindow: z.number().int().positive().optional(),
     maxOutputTokens: z.number().int().positive().optional(),

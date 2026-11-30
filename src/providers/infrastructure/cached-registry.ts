@@ -6,8 +6,6 @@ import type { ModelRegistry, ResolvedModel } from '../ports/model-registry.ts';
 import type { RegistryRepository } from '../ports/registry-repository.ts';
 import type { SecretResolver } from '../ports/secret-resolver.ts';
 
-/** Read-through cached registry for models and providers with TTL invalidation. */
-
 interface Snapshot {
   readonly models: readonly ModelRecord[];
   readonly providers: readonly ProviderRecord[];
@@ -75,6 +73,7 @@ export class CachedModelRegistry implements ModelRegistry {
       (model) =>
         enabled.has(model.providerId) &&
         model.status === 'active' &&
+        model.visible &&
         model.config['kind'] !== 'image' &&
         conversationCapable(model.capabilities),
     );

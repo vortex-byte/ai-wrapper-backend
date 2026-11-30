@@ -60,13 +60,13 @@ export interface ConversationService {
 }
 
 export function createConversationService(deps: ConversationDeps): ConversationService {
-  /** Resolve a model the caller may start a conversation on, or `null`. */
   async function resolveNewConversationModel(modelId: string): Promise<ModelRecord | null> {
     const model = await deps.registry.getModel(modelId);
     if (model === null) return null;
     const provider = await deps.registry.getProvider(model.providerId);
     if (provider === null || provider.status !== 'active') return null;
     if (model.status !== 'active') return null;
+    if (!model.visible) return null;
     return model;
   }
 

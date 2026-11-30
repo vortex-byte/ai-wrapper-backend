@@ -2,8 +2,6 @@ import type { TransactionContext } from '@/db/tx.ts';
 import type { ModelKind, ModelRecord, ModelStatus, ProviderRecord } from '../domain/registry.ts';
 import type { ModelCapabilities } from '../domain/capabilities.ts';
 
-/** Persistence port for provider and model registry entities. */
-
 export interface CreateProviderInput {
   readonly id: string;
   readonly key: string;
@@ -31,6 +29,7 @@ export interface CreateModelInput {
   readonly displayName: string;
   readonly description: string | null;
   readonly status: 'active' | 'disabled';
+  readonly visible: boolean;
   readonly capabilities: ModelCapabilities;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
@@ -45,6 +44,7 @@ export interface UpdateModelInput {
   readonly displayName?: string;
   readonly description?: string | null;
   readonly status?: 'active' | 'disabled';
+  readonly visible?: boolean;
   readonly capabilities?: ModelCapabilities;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;

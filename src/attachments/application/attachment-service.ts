@@ -22,6 +22,7 @@ import {
   type SupportedUploadKind,
 } from '../domain/attachment.ts';
 import type { AttachmentRepository } from '../ports/attachment-repository.ts';
+import type { ExtractionJobInput, ExtractionQueue } from '../ports/extraction-queue.ts';
 import { extractTextForKind } from './text-extraction.ts';
 import { readAttachmentRetention, type SettingsLookup } from './retention.ts';
 
@@ -94,6 +95,23 @@ function storageKeyFor(clock: Clock, idGen: IdGenerator): string {
   return `files/${month}/${idGen.uuidv7()}`;
 }
 
+/** Images are never text-extracted, so they skip the worker round-trip. */
+const IMAGE_KINDS: ReadonlySet<SupportedUploadKind> = new Set(['png', 'jpeg', 'webp', 'gif']);
+
+function pendingExtraction(attachment: Attachment): FileExtraction {
+  return {
+    fileId: attachment.id,
+    status: 'pending',
+    extractor: null,
+    text: null,
+    charCount: null,
+    tokenEstimate: null,
+    truncated: false,
+    pageCount: attachment.pageCount,
+    errorCode: null,
+  };
+}
+
 /** Maps storage status to the read-API vocabulary; tombstones read as `expired`. */
 const MESSAGE_FILE_STATUS: Readonly<Record<AttachmentStatus, MessageFileStatus>> = {
   uploading: 'processing',
@@ -116,9 +134,11 @@ export class AttachmentService implements MessageFileLookup {
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
     private readonly settings?: SettingsLookup | undefined,
+    /** Present only when document extraction runs on the worker role (`ASYNC_EXTRACTION`). */
+    private readonly extractionQueue?: ExtractionQueue | undefined,
   ) {}
 
-  /** Ends with inline extraction, which normally finishes inside the request. */
+  /** Validates, stores, then extracts inline or schedules the extraction job (`ASYNC_EXTRACTION`). */
   async upload(input: UploadInput): Promise<UploadResult> {
     if (input.bytes.byteLength === 0) {
       throw new AppError('unsupported_file_type', 'The file is empty.');
@@ -177,6 +197,8 @@ export class AttachmentService implements MessageFileLookup {
 
     const retention = await readAttachmentRetention(this.settings);
     const displayName = sanitizeDisplayName(input.fileName);
+    const queue = this.extractionQueue;
+    const extractOnWorker = queue !== undefined && !IMAGE_KINDS.has(kind);
 
     const attachment: Attachment = {
       id,
@@ -195,7 +217,7 @@ export class AttachmentService implements MessageFileLookup {
       storageProvider: this.storage.kind,
       storageBucket: null,
       storageKey: key,
-      status: 'ready',
+      status: extractOnWorker ? 'processing' : 'ready',
       errorCode: null,
       width: validation.width,
       height: validation.height,
@@ -206,10 +228,52 @@ export class AttachmentService implements MessageFileLookup {
       deletedAt: null,
     };
 
-    const extraction = await this.extractFor(attachment, kind, input.bytes);
-    await this.attachments.insert(attachment, extraction);
+    if (!extractOnWorker || queue === undefined) {
+      const extraction = await this.extractFor(attachment, kind, input.bytes);
+      await this.attachments.insert(attachment, extraction);
+      return { attachment, extraction };
+    }
 
-    return { attachment, extraction };
+    // Persist first so the worker can find the row. The extraction row starts `pending` and the
+    // attachment stays `processing`; `GET /attachments/:id` reports that until the job finishes.
+    const pending = pendingExtraction(attachment);
+    await this.attachments.insert(attachment, pending);
+
+    try {
+      await queue.schedule({
+        attachmentId: attachment.id,
+        userId: attachment.ownerUserId,
+        kind,
+      });
+      return { attachment, extraction: pending };
+    } catch {
+      // No worker consumed the job (e.g. ROLE=api) — fall back inline so the upload stays usable.
+      const extraction = await this.extractFor(attachment, kind, input.bytes);
+      if (extraction !== null) await this.attachments.upsertExtraction(extraction);
+      await this.attachments.updateStatus({ attachmentId: attachment.id, status: 'ready' });
+      return { attachment: { ...attachment, status: 'ready' }, extraction };
+    }
+  }
+
+  /** Worker entry point: extracts text for an upload the request left `processing`. Idempotent. */
+  async extractQueued(input: ExtractionJobInput): Promise<boolean> {
+    const attachment = await this.attachments.findByIdAndUser(input.attachmentId, input.userId);
+    if (attachment === null) return false;
+    if (attachment.status !== 'processing') return true;
+
+    const extraction = await this.extractFor(attachment, input.kind);
+    if (extraction !== null) await this.attachments.upsertExtraction(extraction);
+    await this.attachments.updateStatus({ attachmentId: attachment.id, status: 'ready' });
+    return true;
+  }
+
+  /** Terminal failure after the job's last attempt, so the client stops polling. */
+  async markExtractionFailed(attachmentId: string): Promise<void> {
+    await this.attachments.updateStatus({
+      attachmentId,
+      status: 'failed',
+      errorCode: 'extraction_failed',
+    });
   }
 
   /** Metadata view for the owner; another user's id is `404`. */

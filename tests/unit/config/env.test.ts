@@ -22,6 +22,27 @@ describe('loadConfig', () => {
     expect(config.JOB_POLL_INTERVAL_IDLE_MS).toBe(5000);
   });
 
+  it('applies the scaling defaults without changing checkpoint behaviour', () => {
+    const config = loadConfig(validEnv);
+    expect(config.CHECKPOINT_INTERVAL_MS).toBe(1000);
+    expect(config.CHECKPOINT_MIN_BYTES).toBe(0);
+    expect(config.CHECKPOINT_MAX_BUFFER_BYTES).toBe(2048);
+    expect(config.MAX_REQUEST_BODY_BYTES).toBe(40 * 1024 * 1024);
+    expect(config.DB_REPORTING_POOL_MAX).toBe(5);
+    expect(config.DB_STATEMENT_TIMEOUT_MS).toBe(0);
+    expect(config.ASYNC_EXTRACTION).toBe(false);
+    expect(loadConfig({ ...validEnv, ASYNC_EXTRACTION: 'true' }).ASYNC_EXTRACTION).toBe(true);
+  });
+
+  it('refuses async extraction without a worker to consume the job', () => {
+    expect(() =>
+      loadConfig({ ...validEnv, ASYNC_EXTRACTION: 'true', ROLE: 'api' }),
+    ).toThrowError(ConfigError);
+    expect(
+      loadConfig({ ...validEnv, ASYNC_EXTRACTION: 'true', ROLE: 'worker' }).ASYNC_EXTRACTION,
+    ).toBe(true);
+  });
+
   it('treats an empty optional value as unset, not as an invalid string', () => {
     const config = loadConfig({
       ...validEnv,

@@ -78,6 +78,7 @@ import {
   createAttachmentsOrphanHandler,
 } from './attachments/application/expiry-handler.ts';
 import { createStorageReconcileHandler } from './attachments/application/storage-reconcile-handler.ts';
+import type { ExtractionQueue } from './attachments/ports/extraction-queue.ts';
 
 import type { JobQueue } from './jobs/ports/job-queue.ts';
 import { DrizzleJobQueue } from './jobs/infrastructure/drizzle-job-queue.ts';
@@ -96,6 +97,11 @@ import { createUsageRollupHandler } from './jobs/application/handlers/usage-roll
 import { createPrecreatePeriodsHandler } from './jobs/application/handlers/precreate-periods-handler.ts';
 import { createConversationTitleHandler } from './jobs/application/handlers/conversation-title-handler.ts';
 import type { ConversationTitleJobPayload } from './jobs/application/handlers/conversation-title-handler.ts';
+import {
+  ATTACHMENT_EXTRACT_JOB_TYPE,
+  createAttachmentExtractHandler,
+  type AttachmentExtractJobPayload,
+} from './jobs/application/handlers/attachment-extract-handler.ts';
 
 import { ReportingService } from './reporting/application/reporting-service.ts';
 import { DrizzleReportingRepository } from './reporting/infrastructure/drizzle-reporting-repository.ts';
@@ -233,6 +239,19 @@ export function createServices(config: Config): Services {
 
   const storage = new LocalStorageProvider(config.STORAGE_LOCAL_ROOT);
   const attachmentRepository = new DrizzleAttachmentRepository();
+  const jobQueue = new DrizzleJobQueue(systemClock, uuidv7Generator);
+  const extractionQueue: ExtractionQueue | undefined = config.ASYNC_EXTRACTION
+    ? {
+        schedule: async (input): Promise<void> => {
+          await jobQueue.enqueue({
+            type: ATTACHMENT_EXTRACT_JOB_TYPE,
+            payload: input,
+            dedupeKey: `attachment.extract:${input.attachmentId}`,
+            maxAttempts: 3,
+          });
+        },
+      }
+    : undefined;
   const attachments = new AttachmentService(
     config,
     storage,
@@ -241,6 +260,7 @@ export function createServices(config: Config): Services {
     systemClock,
     uuidv7Generator,
     settings,
+    extractionQueue,
   );
   const artifactSink = new ArtifactSink({
     storage,
@@ -295,8 +315,6 @@ export function createServices(config: Config): Services {
     artifactSink,
   });
 
-  const jobQueue = new DrizzleJobQueue(systemClock, uuidv7Generator);
-
   const send = createSendService({
     conversations: conversationRepository,
     generations: generationRepository,
@@ -326,6 +344,8 @@ export function createServices(config: Config): Services {
     titleGenerator,
     clock: systemClock,
   });
+
+  const attachmentExtractHandler = createAttachmentExtractHandler({ attachments });
 
   const attachmentsExpiryHandler = createAttachmentsExpiryHandler({
     attachments: attachmentRepository,
@@ -402,6 +422,10 @@ export function createServices(config: Config): Services {
   jobRunner.registerHandler('attachments.expire', async () => attachmentsExpiryHandler());
   jobRunner.registerHandler('attachments.purge_orphans', async () => attachmentsOrphanHandler());
   jobRunner.registerHandler('storage.reconcile', async () => storageReconcileHandler());
+  jobRunner.registerHandler<AttachmentExtractJobPayload>(
+    ATTACHMENT_EXTRACT_JOB_TYPE,
+    async (payload, job) => attachmentExtractHandler(payload, job),
+  );
   titleJobRunner.registerHandler<ConversationTitleJobPayload>(
     'conversation.title_generate',
     async (payload) => conversationTitleHandler(payload),

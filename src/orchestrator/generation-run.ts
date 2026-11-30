@@ -7,7 +7,7 @@ import type { GenerationStatus } from '@/generations/domain/generation.ts';
 import { RingBuffer } from './ring-buffer.ts';
 import { Subscriber } from './subscriber.ts';
 import { TextCoalescer } from './text-coalescer.ts';
-import type { SSEFrame, GenerationCompletedPayload } from './events.ts';
+import { heartbeatFrame, type SSEFrame, type GenerationCompletedPayload } from './events.ts';
 
 export interface GenerationRunConfig {
   readonly detachTimeoutSeconds: number;
@@ -855,14 +855,9 @@ export class GenerationRun {
         return;
       }
       if (this.status === 'generating') {
+        const frame = heartbeatFrame();
         for (const sub of this.subscribers.values()) {
-          sub.push({
-            id: 0,
-            event: 'generation.state',
-            data: '',
-            byteLength: 0,
-            comment: true,
-          });
+          sub.push(frame);
         }
         if (this.hooks?.onHeartbeat !== undefined) {
           // A transient DB failure here is retried on the next beat; it must never become

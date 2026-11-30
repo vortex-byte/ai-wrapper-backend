@@ -24,8 +24,13 @@ export class RingBuffer {
   push(event: SSEEventType, payload: unknown): SSEFrame {
     const data = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const id = this.nextSeq++;
-    // SSE formatted length: "id: <id>\nevent: <event>\ndata: <data>\n\n"
-    const frameContent = `id: ${id}\nevent: ${event}\ndata: ${data}\n\n`;
+    // SSE wire bytes, rendered once. Multi-line payloads become multiple `data:` lines exactly
+    // like Hono's `writeSSE`, so the raw write on the response is byte-identical.
+    const dataLines = data
+      .split('\n')
+      .map((line) => `data: ${line}\n`)
+      .join('');
+    const frameContent = `id: ${id}\nevent: ${event}\n${dataLines}\n`;
     const byteLength = Buffer.byteLength(frameContent, 'utf-8');
 
     const frame: SSEFrame = {
@@ -33,6 +38,7 @@ export class RingBuffer {
       event,
       data,
       byteLength,
+      serialized: frameContent,
     };
 
     this.frames.push(frame);
@@ -79,15 +85,27 @@ export class RingBuffer {
     return [...this.frames];
   }
 
+  /**
+   * Evicts the oldest frames in one `splice`. Shifting per frame is O(n) each time; a long answer
+   * that fills a 2,000-frame buffer would copy the whole array on every subsequent chunk.
+   */
   private evictOverflow(): void {
-    while (
-      this.frames.length > 0 &&
-      (this.frames.length > this.maxEvents || this.totalBytes > this.maxBytes)
-    ) {
-      const removed = this.frames.shift();
-      if (removed !== undefined) {
-        this.totalBytes -= removed.byteLength;
-      }
+    let drop = 0;
+    let bytes = this.totalBytes;
+
+    while (drop < this.frames.length) {
+      const overCount = this.frames.length - drop > this.maxEvents;
+      const overBytes = bytes > this.maxBytes;
+      if (!overCount && !overBytes) break;
+
+      const frame = this.frames[drop];
+      if (frame === undefined) break;
+      bytes -= frame.byteLength;
+      drop += 1;
     }
+
+    if (drop === 0) return;
+    this.frames.splice(0, drop);
+    this.totalBytes = bytes;
   }
 }

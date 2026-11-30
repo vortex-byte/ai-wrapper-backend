@@ -151,15 +151,9 @@ export function generationRoutes(deps: GenerationRoutesDeps): Hono<AppEnv> {
         try {
           for await (const frame of subscriber) {
             if (isClosed) break;
-            if (frame.comment === true) {
-              await stream.write(':heartbeat\n\n');
-              continue;
-            }
-            await stream.writeSSE({
-              id: String(frame.id),
-              event: frame.event,
-              data: frame.data,
-            });
+            // The frame carries its exact wire bytes; re-serializing per subscriber would cost
+            // one JSON stringify + format on the hottest loop of the server.
+            await stream.write(frame.serialized);
             if (
               frame.event === 'generation.completed' ||
               frame.event === 'generation.cancelled' ||

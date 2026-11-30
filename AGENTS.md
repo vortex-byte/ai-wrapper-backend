@@ -5,6 +5,7 @@
 > disagree, the PRD wins — then fix this file.
 > **API surface:** [`docs/API_CONTRACTS.md`](docs/API_CONTRACTS.md).
 > **Build & deploy:** [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) (phases → VPS, no Docker).
+> **Scaling:** [`docs/SCALING_PLAN.md`](docs/SCALING_PLAN.md) (throughput plan; Phase 0 patch set).
 
 Current repo state: **Phases 0–5 implemented** (`src/`, `migrations/`, `tests/`, `scripts/`).
 Phase 5 (admin, observability, hardening) is complete except for the staging-only exercises:

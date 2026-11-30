@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { RingBuffer } from '@/orchestrator/ring-buffer.ts';
+import { formatSSE } from '@/orchestrator/events.ts';
 
 describe('RingBuffer', () => {
+  it('renders the wire bytes once and reuses them for the response', () => {
+    const buffer = new RingBuffer();
+    const frame = buffer.push('message.created', { msg: 1 });
+
+    expect(frame.serialized).toBe('id: 1\nevent: message.created\ndata: {"msg":1}\n\n');
+    expect(formatSSE(frame)).toBe(frame.serialized);
+    expect(Buffer.byteLength(frame.serialized, 'utf-8')).toBe(frame.byteLength);
+  });
+
   it('assigns monotonic sequential sequence numbers starting at 1', () => {
     const buffer = new RingBuffer();
     const f1 = buffer.push('message.created', { msg: 1 });

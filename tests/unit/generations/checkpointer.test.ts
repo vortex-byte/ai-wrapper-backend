@@ -106,6 +106,40 @@ describe('Checkpointer', () => {
     expect(persisted).toBe('first-second');
   });
 
+  it('skips sub-threshold flushes until the max wait elapses', async () => {
+    const checkpoints: CheckpointTextInput[] = [];
+    const mockRepo: Partial<GenerationRepository> = {
+      checkpointText: async (input) => {
+        checkpoints.push(input);
+      },
+    };
+
+    const clock = { now: () => new Date('2026-10-12T12:00:00Z') };
+
+    const checkpointer = new Checkpointer({
+      generationId: 'gen-threshold',
+      generationRepo: mockRepo as GenerationRepository,
+      clock,
+      intervalMs: 20,
+      maxBufferBytes: 1000,
+      minFlushBytes: 256,
+      maxWaitMs: 100,
+    });
+
+    checkpointer.append('part-1', 'tiny', 1);
+
+    // Ticks fire, but 4 bytes is below `minFlushBytes` and the max wait has not elapsed.
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    expect(checkpoints.length).toBe(0);
+
+    // The max wait forces exactly one flush even though the buffer is still small.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(checkpoints.length).toBe(1);
+    expect(checkpoints[0]?.chunk).toBe('tiny');
+
+    await checkpointer.dispose();
+  });
+
   it('buffers and flushes deltas across multiple part IDs without cross-contamination', async () => {
     const checkpoints: CheckpointTextInput[] = [];
     const mockRepo: Partial<GenerationRepository> = {

@@ -124,6 +124,9 @@ export class GenerationManager {
             generationId: input.generation.id,
             generationRepo: this.generationRepo,
             clock: this.clock,
+            intervalMs: this.config.CHECKPOINT_INTERVAL_MS,
+            maxBufferBytes: this.config.CHECKPOINT_MAX_BUFFER_BYTES,
+            minFlushBytes: this.config.CHECKPOINT_MIN_BYTES,
           })
         : undefined;
 

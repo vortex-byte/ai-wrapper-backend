@@ -69,6 +69,7 @@ export interface SeedAttachment {
   readonly origin: 'input' | 'generated';
   readonly kind: 'image' | 'document' | 'other';
   readonly displayName: string;
+  readonly downloadName?: string | undefined;
   readonly declaredMime: string;
   readonly detectedMime: string;
   readonly sizeBytes: number;

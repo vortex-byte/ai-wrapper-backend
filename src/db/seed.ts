@@ -1,16 +1,8 @@
 import { getConfig } from '../config/index.ts';
 import { getPool } from './pool.ts';
 import { withTransaction, type TransactionContext } from './tx.ts';
-import {
-  SEED_PROVIDERS,
-  SEED_MODELS,
-  SEED_MODEL_PRICES,
-} from './seed-data/providers-models.ts';
-import {
-  SEED_DIVISIONS,
-  SEED_USERS,
-  SEED_QUOTA_POLICIES,
-} from './seed-data/divisions-users.ts';
+import { SEED_PROVIDERS, SEED_MODELS, SEED_MODEL_PRICES } from './seed-data/providers-models.ts';
+import { SEED_DIVISIONS, SEED_USERS, SEED_QUOTA_POLICIES } from './seed-data/divisions-users.ts';
 import {
   SEED_ATTACHMENTS,
   buildSeedConversations,
@@ -148,9 +140,7 @@ async function seedDivisions(ctx: SeedContext): Promise<void> {
 
 async function seedUsers(ctx: SeedContext): Promise<void> {
   for (const u of SEED_USERS) {
-    const divisionId = u.divisionName
-      ? ctx.divisionIdByName.get(u.divisionName) ?? null
-      : null;
+    const divisionId = u.divisionName ? (ctx.divisionIdByName.get(u.divisionName) ?? null) : null;
     const existing = await ctx.tx.client.query<{ id: string }>(
       `SELECT id FROM users WHERE id = $1 OR (email = $2 AND deleted_at IS NULL) LIMIT 1`,
       [u.id, u.email],
@@ -214,10 +204,8 @@ async function seedUsers(ctx: SeedContext): Promise<void> {
 
 async function seedQuotaPolicies(ctx: SeedContext): Promise<void> {
   for (const qp of SEED_QUOTA_POLICIES) {
-    const divisionId = qp.divisionName
-      ? ctx.divisionIdByName.get(qp.divisionName) ?? null
-      : null;
-    const userId = qp.userEmail ? ctx.userIdByEmail.get(qp.userEmail) ?? null : null;
+    const divisionId = qp.divisionName ? (ctx.divisionIdByName.get(qp.divisionName) ?? null) : null;
+    const userId = qp.userEmail ? (ctx.userIdByEmail.get(qp.userEmail) ?? null) : null;
     const res = await ctx.tx.client.query(
       `INSERT INTO quota_policies (
          id, scope, division_id, user_id, monthly_tokens,
@@ -421,9 +409,7 @@ async function seedModelPrices(ctx: SeedContext): Promise<void> {
 async function seedConversations(ctx: SeedContext): Promise<void> {
   for (const conv of buildSeedConversations()) {
     const userId = ctx.userIdByEmail.get(conv.userEmail);
-    const modelId = ctx.modelIdByProviderAndApiModel.get(
-      `${conv.providerKey}:${conv.apiModelId}`,
-    );
+    const modelId = ctx.modelIdByProviderAndApiModel.get(`${conv.providerKey}:${conv.apiModelId}`);
     if (!userId || !modelId) continue;
 
     const res = await ctx.tx.client.query(
@@ -437,15 +423,7 @@ async function seedConversations(ctx: SeedContext): Promise<void> {
          message_count = EXCLUDED.message_count,
          last_message_at = EXCLUDED.last_message_at,
          updated_at = now()`,
-      [
-        conv.id,
-        userId,
-        modelId,
-        conv.title,
-        conv.messageCount,
-        conv.lastMessageAt,
-        conv.createdAt,
-      ],
+      [conv.id, userId, modelId, conv.title, conv.messageCount, conv.lastMessageAt, conv.createdAt],
     );
     addInserted(ctx, 'conversations', res.rowCount);
   }
@@ -460,11 +438,11 @@ async function seedAttachments(ctx: SeedContext): Promise<void> {
     const res = await ctx.tx.client.query(
       `INSERT INTO attachments (
          id, owner_user_id, conversation_id, origin, kind,
-         display_name, declared_mime, detected_mime, size_bytes,
+         display_name, download_name, declared_mime, detected_mime, size_bytes,
          sha256, storage_provider, storage_key, status,
          width, height, page_count, expires_at, created_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
        ON CONFLICT (storage_key) DO NOTHING`,
       [
         att.id,
@@ -473,6 +451,7 @@ async function seedAttachments(ctx: SeedContext): Promise<void> {
         att.origin,
         att.kind,
         att.displayName,
+        att.downloadName ?? att.displayName,
         att.declaredMime,
         att.detectedMime,
         att.sizeBytes,
@@ -667,9 +646,7 @@ async function seedDailyUsage(ctx: SeedContext): Promise<void> {
     const userId = ctx.userIdByEmail.get(du.userEmail);
     const divisionId = ctx.divisionIdByName.get(du.divisionName);
     const providerId = ctx.providerIdByKey.get(du.providerKey);
-    const modelId = ctx.modelIdByProviderAndApiModel.get(
-      `${du.providerKey}:${du.apiModelId}`,
-    );
+    const modelId = ctx.modelIdByProviderAndApiModel.get(`${du.providerKey}:${du.apiModelId}`);
     if (!userId || !divisionId || !providerId || !modelId) continue;
 
     const res = await ctx.tx.client.query(
@@ -739,12 +716,10 @@ async function seedAuditLogs(ctx: SeedContext): Promise<void> {
 
 async function seedErrorEvents(ctx: SeedContext): Promise<void> {
   for (const err of buildSeedErrorEvents()) {
-    const providerId = err.providerKey
-      ? ctx.providerIdByKey.get(err.providerKey) ?? null
-      : null;
+    const providerId = err.providerKey ? (ctx.providerIdByKey.get(err.providerKey) ?? null) : null;
     const modelId =
       err.providerKey && err.apiModelId
-        ? ctx.modelIdByProviderAndApiModel.get(`${err.providerKey}:${err.apiModelId}`) ?? null
+        ? (ctx.modelIdByProviderAndApiModel.get(`${err.providerKey}:${err.apiModelId}`) ?? null)
         : null;
 
     const check = await ctx.tx.client.query(

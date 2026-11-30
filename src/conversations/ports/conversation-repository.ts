@@ -113,6 +113,7 @@ export interface ConversationRepository {
   attachPartFile(
     partId: string,
     fileId: string,
+    name?: string,
     tx?: TransactionContext,
   ): Promise<void>;
 

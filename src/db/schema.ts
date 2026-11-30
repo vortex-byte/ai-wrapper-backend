@@ -258,6 +258,7 @@ export const attachments = pgTable(
     origin: text('origin').notNull(),
     kind: text('kind').notNull(),
     displayName: text('display_name').notNull(),
+    downloadName: text('download_name'),
     declaredMime: text('declared_mime'),
     detectedMime: text('detected_mime').notNull(),
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),

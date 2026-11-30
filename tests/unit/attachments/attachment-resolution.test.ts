@@ -91,7 +91,8 @@ function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
     messagePartId: null,
     origin: 'input',
     kind: 'image',
-    displayName: 'photo.png',
+    displayName: 'generated-att-1',
+    downloadName: 'photo.png',
     declaredMime: 'image/png',
     detectedMime: 'image/png',
     sizeBytes: 100,
@@ -152,7 +153,8 @@ describe('AttachmentService.resolveParts', () => {
       makeAttachment({
         id: 'att-doc',
         kind: 'document',
-        displayName: 'spec.pdf',
+        displayName: 'generated-att-doc',
+        downloadName: 'spec.pdf',
         detectedMime: 'application/pdf',
       }),
       {

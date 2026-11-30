@@ -46,11 +46,20 @@ describe('detectUploadKind', () => {
 });
 
 describe('sanitizeDisplayName', () => {
-  it('strips path separators, control and bidi characters', () => {
-    expect(sanitizeDisplayName('../../etc/passwd')).toBe('etcpasswd');
-    expect(sanitizeDisplayName('..\\..\\windows\\system32')).toBe('windowssystem32');
+  it('keeps only letters, numbers, dot, dash, underscore and brackets', () => {
+    expect(sanitizeDisplayName('../../etc/passwd')).toBe('etc_passwd');
+    expect(sanitizeDisplayName('..\\..\\windows\\system32')).toBe('windows_system32');
     expect(sanitizeDisplayName('report\u202Exe.pdf')).toBe('reportxe.pdf');
     expect(sanitizeDisplayName('a\u0000b\u0007c')).toBe('abc');
+    expect(sanitizeDisplayName('report(1).pdf')).toBe('report(1).pdf');
+    expect(sanitizeDisplayName("O'Connor.pdf")).toBe('O_Connor.pdf');
+    expect(sanitizeDisplayName('laporan bulanan.pdf')).toBe('laporan_bulanan.pdf');
+  });
+
+  it('removes emoji and other symbols', () => {
+    expect(sanitizeDisplayName('report \u{1F389} final.pdf')).toBe('report_final.pdf');
+    expect(sanitizeDisplayName('\u{1F389}')).toBe('file');
+    expect(sanitizeDisplayName('a\u{1F600}b.pdf')).toBe('a_b.pdf');
   });
 
   it('never leaves a traversal fragment or a hidden-file prefix', () => {
@@ -59,15 +68,28 @@ describe('sanitizeDisplayName', () => {
     expect(sanitizeDisplayName('archive..pdf')).toBe('archive.pdf');
   });
 
-  it('falls back to "file" for empty names and caps length', () => {
+  it('falls back to "file" for empty names and caps length by code points', () => {
     expect(sanitizeDisplayName('   ')).toBe('file');
-    expect(sanitizeDisplayName('x'.repeat(500)).length).toBe(120);
+    expect(sanitizeDisplayName('x'.repeat(500))).toHaveLength(120);
+
+    const emojiBoundary = `${'a'.repeat(119)}\u{1F600}.md`;
+    const truncated = sanitizeDisplayName(emojiBoundary);
+    expect(truncated).toHaveLength(120);
+    expect(truncated.endsWith('.md')).toBe(true);
+  });
+
+  it('replaces a lone surrogate instead of splitting a pair', () => {
+    expect(sanitizeDisplayName('a\uD83Db.pdf')).toBe('a_b.pdf');
+    expect(sanitizeDisplayName('\uD83D')).toBe('file');
   });
 });
 
 describe('probeImageDimensions', () => {
   it('reads PNG IHDR dimensions', () => {
-    expect(probeImageDimensions('png', pngBytes(1920, 1080))).toEqual({ width: 1920, height: 1080 });
+    expect(probeImageDimensions('png', pngBytes(1920, 1080))).toEqual({
+      width: 1920,
+      height: 1080,
+    });
   });
 
   it('returns null for truncated headers', () => {
@@ -101,7 +123,11 @@ describe('inspectPdf', () => {
 
 describe('validateUpload', () => {
   it('accepts a well-formed small PNG and reports dimensions', () => {
-    const result = validateUpload({ kind: 'png', bytes: pngBytes(64, 64), declaredMime: 'image/png' });
+    const result = validateUpload({
+      kind: 'png',
+      bytes: pngBytes(64, 64),
+      declaredMime: 'image/png',
+    });
     expect(result.detectedMime).toBe('image/png');
     expect(result.width).toBe(64);
     expect(result.height).toBe(64);
@@ -118,11 +144,15 @@ describe('validateUpload', () => {
   });
 
   it('rejects empty and oversized uploads', () => {
-    expect(() => validateUpload({ kind: 'png', bytes: new Uint8Array(0), declaredMime: null })).toThrowError(
-      AttachmentValidationError,
-    );
     expect(() =>
-      validateUpload({ kind: 'text', bytes: new Uint8Array(FILE_LIMITS.perType.text + 1).fill(0x61), declaredMime: null }),
+      validateUpload({ kind: 'png', bytes: new Uint8Array(0), declaredMime: null }),
+    ).toThrowError(AttachmentValidationError);
+    expect(() =>
+      validateUpload({
+        kind: 'text',
+        bytes: new Uint8Array(FILE_LIMITS.perType.text + 1).fill(0x61),
+        declaredMime: null,
+      }),
     ).toThrowError(AttachmentValidationError);
   });
 
@@ -153,7 +183,9 @@ describe('validateUpload', () => {
   });
 
   it('rejects animated GIF uploads', () => {
-    const multi = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x0a, 0x00, 0x0a, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x2c]);
+    const multi = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x0a, 0x00, 0x0a, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x2c,
+    ]);
     expect(() =>
       validateUpload({
         kind: 'gif',

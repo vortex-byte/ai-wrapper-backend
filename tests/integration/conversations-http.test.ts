@@ -345,19 +345,21 @@ describe('Conversations HTTP surface & security (real PostgreSQL)', () => {
       conversationId: string;
       status: string;
       displayName: string;
+      downloadName?: string;
       mimeType: string;
     }): Promise<void> => {
       await pool.query(
         `INSERT INTO attachments (id, owner_user_id, conversation_id, origin, kind, display_name,
-                                  detected_mime, size_bytes, sha256, storage_provider, storage_key,
-                                  status, width, height, expires_at)
-         VALUES ($1, $2, $3, 'input', 'image', $4, $5, 2048, $6, 'local', $7, $8, 1024, 768,
+                                  download_name, detected_mime, size_bytes, sha256, storage_provider,
+                                  storage_key, status, width, height, expires_at)
+         VALUES ($1, $2, $3, 'input', 'image', $4, $5, $6, 2048, $7, 'local', $8, $9, 1024, 768,
                  now() + interval '1 day')`,
         [
           input.id,
           input.ownerUserId,
           input.conversationId,
           input.displayName,
+          input.downloadName ?? input.displayName,
           input.mimeType,
           sha,
           `files/2026-10/${input.id}`,
@@ -382,7 +384,8 @@ describe('Conversations HTTP surface & security (real PostgreSQL)', () => {
       ownerUserId: owner.id,
       conversationId: convId,
       status: 'deleted',
-      displayName: 'summary.pdf',
+      displayName: `generated-${expiredId}`,
+      downloadName: 'summary.pdf',
       mimeType: 'application/pdf',
     });
     await insertAttachment({

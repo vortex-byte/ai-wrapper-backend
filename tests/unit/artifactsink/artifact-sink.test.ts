@@ -130,7 +130,9 @@ function sinkWith(deps: {
   storage: FakeStorage;
   attachments: FakeAttachmentRepo;
   conversations: FakeConversationRepo;
-  providerFiles?: { deleteFile: (file: { providerFileId: string; providerKey: string | null }) => Promise<boolean> };
+  providerFiles?: {
+    deleteFile: (file: { providerFileId: string; providerKey: string | null }) => Promise<boolean>;
+  };
 }) {
   return new ArtifactSink({
     storage: deps.storage,
@@ -170,7 +172,7 @@ describe('ArtifactSink', () => {
       filename: 'report.xlsx',
     }));
 
-    expect(result).toEqual({ attachmentId: 'att-uuid' });
+    expect(result).toEqual({ attachmentId: 'att-uuid', downloadName: 'report.xlsx' });
     const row = attachments.inserted[0];
     expect(row?.origin).toBe('generated');
     expect(row?.sizeBytes).toBe(bytes('spreadsheet-bytes').byteLength);
@@ -181,6 +183,57 @@ describe('ArtifactSink', () => {
     expect(conversations.failedParts).toEqual([]);
     // Retention horizon is applied from the clock.
     expect(row?.expiresAt.toISOString()).toBe('2026-07-01T00:00:00.000Z');
+  });
+
+  it('stores a unique extension-less internal name and the real download name', async () => {
+    const storage = new FakeStorage();
+    const attachments = new FakeAttachmentRepo();
+    const conversations = new FakeConversationRepo();
+    const sink = sinkWith({ storage, attachments, conversations });
+
+    const result = await sink.hydrate(input, async () => ({
+      stream: new Blob([bytes('xlsx')]).stream(),
+      mimeType: input.mimeType,
+      filename: 'quarterly-report.xlsx',
+    }));
+
+    expect(result).toEqual({ attachmentId: 'att-uuid', downloadName: 'quarterly-report.xlsx' });
+    const row = attachments.inserted[0];
+    expect(row?.displayName).toBe('generated-att-uuid');
+    expect(row?.downloadName).toBe('quarterly-report.xlsx');
+    expect(row?.metadata['filename']).toBe('quarterly-report.xlsx');
+  });
+
+  it('prefers the provider filename over the placeholder event name', async () => {
+    const storage = new FakeStorage();
+    const attachments = new FakeAttachmentRepo();
+    const conversations = new FakeConversationRepo();
+    const sink = sinkWith({ storage, attachments, conversations });
+
+    const result = await sink.hydrate({ ...input, filename: 'generated-file' }, async () => ({
+      stream: new Blob([bytes('xlsx')]).stream(),
+      mimeType: input.mimeType,
+      filename: 'real-name.xlsx',
+    }));
+
+    expect(result?.downloadName).toBe('real-name.xlsx');
+  });
+
+  it('falls back to a timestamped name when the provider exposes none', async () => {
+    const storage = new FakeStorage();
+    const attachments = new FakeAttachmentRepo();
+    const conversations = new FakeConversationRepo();
+    const sink = sinkWith({ storage, attachments, conversations });
+
+    const result = await sink.hydrate(
+      { ...input, filename: 'generated-file', mimeType: 'application/pdf' },
+      async () => ({
+        stream: new Blob([bytes('pdf')]).stream(),
+        mimeType: 'application/pdf',
+      }),
+    );
+
+    expect(result?.downloadName).toBe('generated-2026-06-01-000000.pdf');
   });
 
   it('retries the download and returns null, marking the part failed, when all attempts fail', async () => {
@@ -281,7 +334,7 @@ describe('ArtifactSink', () => {
       fetchArtifact,
     );
 
-    expect(result).toEqual({ attachmentId: 'att-uuid' });
+    expect(result).toEqual({ attachmentId: 'att-uuid', downloadName: 'image-1.png' });
     expect(fetchArtifact).not.toHaveBeenCalled();
     const row = attachments.inserted[0];
     expect(row?.kind).toBe('image');
@@ -350,10 +403,13 @@ describe('ArtifactSink', () => {
     const conversations = new FakeConversationRepo();
     const sink = sinkWith({ storage, attachments, conversations });
 
-    await sink.hydrate({ ...input, revisedPrompt: 'a watercolour cat on a windowsill' }, async () => ({
-      stream: new Blob([bytes('png-content')]).stream(),
-      mimeType: 'image/png',
-    }));
+    await sink.hydrate(
+      { ...input, revisedPrompt: 'a watercolour cat on a windowsill' },
+      async () => ({
+        stream: new Blob([bytes('png-content')]).stream(),
+        mimeType: 'image/png',
+      }),
+    );
 
     expect(attachments.inserted[0]?.metadata).toMatchObject({
       revisedPrompt: 'a watercolour cat on a windowsill',

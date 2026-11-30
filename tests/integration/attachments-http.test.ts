@@ -82,7 +82,11 @@ async function seedActiveModel(): Promise<string> {
   return modelId;
 }
 
-async function createConversation(cookie: string, csrfToken: string, modelId: string): Promise<string> {
+async function createConversation(
+  cookie: string,
+  csrfToken: string,
+  modelId: string,
+): Promise<string> {
   const res = await app.request(
     new Request('http://localhost/api/conversations', {
       method: 'POST',
@@ -148,6 +152,11 @@ describe('Attachments HTTP surface (real PostgreSQL)', () => {
     expect(item?.['storageKey']).toBeUndefined();
     const attachmentId = item?.['id'] as string;
 
+    await getPool().query(`UPDATE attachments SET download_name = $2 WHERE id = $1`, [
+      attachmentId,
+      'laporan bulanan.png',
+    ]);
+
     const status = await app.request(
       new Request(`http://localhost/api/attachments/${attachmentId}`, {
         headers: { Cookie: auth.cookie },
@@ -166,7 +175,9 @@ describe('Attachments HTTP surface (real PostgreSQL)', () => {
     expect(content.headers.get('content-length')).toBe(String(PNG_1X1.byteLength));
     expect(content.headers.get('x-content-type-options')).toBe('nosniff');
     expect(content.headers.get('cache-control')).toBe('private, no-store');
-    expect(content.headers.get('content-disposition')).toContain('inline');
+    expect(content.headers.get('content-disposition')).toBe(
+      'inline; filename="laporan bulanan.png"; filename*=UTF-8\'\'laporan%20bulanan.png',
+    );
     expect((await content.arrayBuffer()).byteLength).toBe(PNG_1X1.byteLength);
 
     const ranged = await app.request(
@@ -205,9 +216,11 @@ describe('Attachments HTTP surface (real PostgreSQL)', () => {
     const modelId = await seedActiveModel();
     const conversationId = await createConversation(owner.cookie, owner.csrfToken, modelId);
 
-    const uploaded = await app.request(uploadRequest(conversationId, owner.cookie, owner.csrfToken));
-    const attachmentId = ((await uploaded.json()) as { data: { items: Array<{ id: string }> } }).data
-      .items[0]?.id as string;
+    const uploaded = await app.request(
+      uploadRequest(conversationId, owner.cookie, owner.csrfToken),
+    );
+    const attachmentId = ((await uploaded.json()) as { data: { items: Array<{ id: string }> } })
+      .data.items[0]?.id as string;
 
     for (const path of [`/api/attachments/${attachmentId}`, `/api/files/${attachmentId}/content`]) {
       const res = await app.request(

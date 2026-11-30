@@ -2,11 +2,8 @@ import type { Clock, IdGenerator } from '@/clock/index.ts';
 import { withTransaction, type TransactionContext } from '@/db/tx.ts';
 import { getLogger } from '@/observability/logger.ts';
 import type { StorageProviderPort } from '@/storage/ports/storage-provider.ts';
-import {
-  sanitizeDisplayName,
-  type Attachment,
-  type AttachmentKind,
-} from '@/attachments/domain/attachment.ts';
+import type { Attachment, AttachmentKind } from '@/attachments/domain/attachment.ts';
+import { resolveGeneratedFilename } from './filename.ts';
 import type { AttachmentRepository } from '@/attachments/ports/attachment-repository.ts';
 import type { ProviderArtifact } from '@/providers/ports/provider-adapter.ts';
 import type { ProviderFileCleaner } from '@/provider-file-cleaner.ts';
@@ -37,7 +34,12 @@ export interface ArtifactHydrationInput {
 export type ArtifactFetcher = (providerFileId: string) => Promise<ProviderArtifact>;
 
 export interface ArtifactPartLinker {
-  attachPartFile(partId: string, fileId: string, tx?: TransactionContext): Promise<void>;
+  attachPartFile(
+    partId: string,
+    fileId: string,
+    name?: string,
+    tx?: TransactionContext,
+  ): Promise<void>;
   updatePart(partId: string, updates: { readonly status: 'failed' }): Promise<void>;
 }
 
@@ -70,7 +72,9 @@ function byteStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
 }
 
 function isAbortError(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError';
+  return (
+    typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
+  );
 }
 
 function isNonRetryableProviderError(err: unknown): boolean {
@@ -83,6 +87,17 @@ function isNonRetryableProviderError(err: unknown): boolean {
 function errorCategory(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null || !('category' in err)) return undefined;
   return typeof err.category === 'string' ? err.category : undefined;
+}
+
+function errorField(err: unknown, key: 'code' | 'constraint'): string | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const record = err as Record<string, unknown>;
+  const cause =
+    typeof record['cause'] === 'object' && record['cause'] !== null
+      ? (record['cause'] as Record<string, unknown>)
+      : record;
+  const value = cause[key];
+  return typeof value === 'string' ? value : undefined;
 }
 
 function kindForMime(mimeType: string | undefined, filename: string): AttachmentKind {
@@ -140,7 +155,7 @@ export class ArtifactSink {
   async hydrate(
     input: ArtifactHydrationInput,
     fetchArtifact: ArtifactFetcher,
-  ): Promise<{ attachmentId: string } | null> {
+  ): Promise<{ attachmentId: string; downloadName: string } | null> {
     const { storage, attachments, conversations, clock, idGen } = this.deps;
 
     let artifact: ProviderArtifact | null = null;
@@ -189,28 +204,37 @@ export class ArtifactSink {
     }
 
     const id = idGen.uuidv7();
-    // Provider-supplied names are untrusted: single path segment, no traversal, no control
-    // or bidi characters, capped length (the same rule as uploads).
-    const displayName = sanitizeDisplayName(input.filename);
+    const downloadName = resolveGeneratedFilename({
+      artifactFilename: artifact.filename,
+      eventFilename: input.filename,
+      mimeType: artifact.mimeType ?? input.mimeType,
+      now: clock.now(),
+    });
+    const displayName = `generated-${id}`;
     const key = this.storageKeyFor(id);
 
     let stored: { sizeBytes: number; sha256: string };
     try {
       stored = await storage.putStream(key, artifact.stream, {
-        contentType: guessMime(artifact.mimeType ?? input.mimeType, displayName),
+        contentType: guessMime(artifact.mimeType ?? input.mimeType, downloadName),
         maxBytes: this.deps.maxBytes,
       });
     } catch (err) {
       await storage.delete(key).catch(() => {});
+      const code = errorField(err, 'code');
       getLogger().warn(
-        { component: 'artifactsink', category: errorCategory(err) },
+        {
+          component: 'artifactsink',
+          category: errorCategory(err),
+          ...(code !== undefined ? { code } : {}),
+        },
         'artifact storage write failed',
       );
       await this.markPartFailed(input.partId);
       return null;
     }
 
-    const detectedMime = guessMime(artifact.mimeType ?? input.mimeType, displayName);
+    const detectedMime = guessMime(artifact.mimeType ?? input.mimeType, downloadName);
     const now = clock.now();
     const attachment: Attachment = {
       id,
@@ -219,8 +243,9 @@ export class ArtifactSink {
       messageId: input.messageId,
       messagePartId: input.partId,
       origin: 'generated',
-      kind: kindForMime(artifact.mimeType ?? input.mimeType, displayName),
+      kind: kindForMime(artifact.mimeType ?? input.mimeType, downloadName),
       displayName,
+      downloadName,
       declaredMime: input.mimeType ?? null,
       detectedMime,
       // Always the *stored* bytes, never the provider's estimate.
@@ -237,7 +262,7 @@ export class ArtifactSink {
       metadata: {
         providerFileId: input.providerFileId,
         ...(input.providerKey !== undefined ? { providerKey: input.providerKey } : {}),
-        filename: displayName,
+        filename: downloadName,
         ...(input.revisedPrompt !== undefined ? { revisedPrompt: input.revisedPrompt } : {}),
       },
       expiresAt: new Date(now.getTime() + this.deps.retentionDays * 86_400_000),
@@ -248,15 +273,22 @@ export class ArtifactSink {
     try {
       await withTransaction(async (tx) => {
         await attachments.insert(attachment, null, tx);
-        await conversations.attachPartFile(input.partId, id, tx);
+        await conversations.attachPartFile(input.partId, id, downloadName, tx);
       });
     } catch (err) {
       // Either the row or the link failed; drop both the blob and any row already written so
       // the part can never point at bytes that a `ready` attachment claims to own.
       await storage.delete(key).catch(() => {});
       await attachments.markDeleted([id]).catch(() => {});
+      const code = errorField(err, 'code');
+      const constraint = errorField(err, 'constraint');
       getLogger().error(
-        { component: 'artifactsink', category: errorCategory(err) },
+        {
+          component: 'artifactsink',
+          category: errorCategory(err),
+          ...(code !== undefined ? { code } : {}),
+          ...(constraint !== undefined ? { constraint } : {}),
+        },
         'artifact row insert failed',
       );
       await this.markPartFailed(input.partId);
@@ -265,7 +297,7 @@ export class ArtifactSink {
 
     await this.deleteProviderCopy(input);
 
-    return { attachmentId: id };
+    return { attachmentId: id, downloadName };
   }
 
   /** Runs only after the row commits; later turns rebuild from local storage, so nothing reads it again. */

@@ -416,11 +416,19 @@ export class DrizzleConversationRepository implements ConversationRepository {
   async attachPartFile(
     partId: string,
     fileId: string,
+    name?: string,
     tx?: TransactionContext,
   ): Promise<void> {
     await runDb(tx)
       .update(messageParts)
-      .set({ fileId, status: 'complete', updatedAt: new Date() })
+      .set({
+        fileId,
+        status: 'complete',
+        updatedAt: new Date(),
+        ...(name !== undefined
+          ? { data: sql`${messageParts.data} || jsonb_build_object('name', ${name}::text)` }
+          : {}),
+      })
       .where(eq(messageParts.id, partId));
   }
 

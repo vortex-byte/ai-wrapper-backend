@@ -1464,3 +1464,15 @@ describe('AnthropicAdapter — model catalogue', () => {
     expect(requests).toBe(0);
   });
 });
+
+describe('anthropic reasoning off', () => {
+  it('sends no thinking block when reasoning is disabled', () => {
+    const adapter = new AnthropicAdapter();
+    const params = adapter.toProviderRequest(
+      makeAnthropicRequest({ reasoningEffort: 'none', maxOutputTokens: 8192 }),
+    ) as { thinking?: unknown; output_config?: { effort?: string } };
+
+    expect(params.thinking).toBeUndefined();
+    expect(params.output_config?.effort).toBeUndefined();
+  });
+});

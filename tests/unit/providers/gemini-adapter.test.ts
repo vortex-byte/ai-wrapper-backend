@@ -419,3 +419,16 @@ describe('GeminiAdapter', () => {
     expect(new Uint8Array(readResult.value!)).toEqual(rawBytes);
   });
 });
+
+describe('gemini reasoning off', () => {
+  it('omits the thinking config when reasoning is disabled', () => {
+    const adapter = new GeminiAdapter();
+    const base = request({ reasoningEffort: 'none', maxOutputTokens: 16384 });
+    const payload = adapter.toProviderRequest({
+      ...base,
+      model: { ...base.model, apiModelId: 'gemini-3.1-pro-preview' },
+    }) as { generationConfig: Record<string, unknown> };
+
+    expect(payload.generationConfig['thinkingConfig']).toBeUndefined();
+  });
+});

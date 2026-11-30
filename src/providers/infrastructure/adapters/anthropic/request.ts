@@ -79,7 +79,7 @@ export function buildThinking(
   req: NormalizedChatRequest,
 ): { readonly type: 'enabled'; readonly budget_tokens: number } | undefined {
   const effort = req.reasoningEffort;
-  if (effort === undefined) return undefined;
+  if (effort === undefined || effort === 'none') return undefined;
   const budget = Math.min(THINKING_BUDGETS[effort], req.maxOutputTokens - MIN_THINKING_BUDGET);
   if (budget < MIN_THINKING_BUDGET) return undefined;
   return { type: 'enabled', budget_tokens: budget };
@@ -229,7 +229,7 @@ export function toProviderRequest(
       : reasoningMode === 'budget'
         ? false
         : isModernEffortModel(req.model.apiModelId);
-  const effort = req.reasoningEffort;
+  const effort = req.reasoningEffort === 'none' ? undefined : req.reasoningEffort;
   const thinking = isModern
     ? effort !== undefined
       ? { type: 'adaptive' as const }

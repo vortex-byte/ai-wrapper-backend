@@ -87,7 +87,7 @@ export function assembleRequest(
       ...(typeof req.topP === 'number' && !omitSampling ? { topP: req.topP } : {}),
       ...(imageRequested ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
       ...(imageConfig !== undefined ? { imageConfig } : {}),
-      ...(req.reasoningEffort !== undefined && !imageRequested
+      ...(req.reasoningEffort !== undefined && req.reasoningEffort !== 'none' && !imageRequested
         ? {
             thinkingConfig: {
               thinkingBudget: resolveThinkingBudget(

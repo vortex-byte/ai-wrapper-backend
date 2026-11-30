@@ -547,6 +547,13 @@ The requirement is a **small badge**, not automatic tier selection:
 - A "Model lokal" section on `/profile` lists downloaded models, size, and a delete action that
   removes the model's entries from the WebLLM-managed Cache API (using the helper exposed by the
   pinned WebLLM version) and refreshes `navigator.storage.estimate()`.
+- Context compaction: when the local context window fills (60 % of the prompt budget), the SPA asks
+  the same local model to summarize the older turns off the answer path. The summary is stored on the
+  conversation (`POST /api/conversations/:id/local-compaction`, detail field `localCompaction`), and
+  later prompts send only messages with `seq > throughSeq` plus the summary as a system message. It is
+  not a message: history, ordering and the read API are unchanged, and the chat shows a
+  "Riwayat diringkas" separator at the anchor. Automatic compaction runs for tiers `standard` and up;
+  the `small` tier compacts only from the header button.
 
 ### 9.6 History, reload, and retry
 
@@ -710,6 +717,8 @@ the deferred Transformers.js/wllama fallback), not a silent removal from scope.
   show the model label.
 - Unsupported devices see a clear explanation and disabled local models, not a failed download.
 - Users can see storage usage and delete downloaded models.
+- Long local conversations keep working: older turns are summarized in the browser, the summary is
+  stored on the conversation, and later prompts omit every message at or below the anchor.
 - No quota reservation, `generation_jobs` row, `usage_events` row, or `usage_daily` increment is
   created for a local turn.
 - `POST /api/conversations/:id/messages` and `.../retry` reject a local model with

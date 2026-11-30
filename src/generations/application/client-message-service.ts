@@ -4,17 +4,11 @@ import { withTransaction } from '@/db/tx.ts';
 import { AppError } from '@/errors.ts';
 import type { ConversationRepository } from '@/conversations/ports/conversation-repository.ts';
 import type { Message, MessagePart } from '@/conversations/domain/conversation.ts';
-import { deriveTitleFromText } from '@/conversations/domain/conversation.ts';
 import type { ModelRegistry } from '@/providers/ports/model-registry.ts';
 import { isLocalAdapter } from '@/providers/domain/local-model.ts';
+import { normalizeGeneratedTitle } from '@/conversations/domain/title.ts';
 import type { GenerationRepository } from '../ports/generation-repository.ts';
 import { toWireMessage, type WireMessage } from './wire-message.ts';
-
-/**
- * Persistence for browser-executed ("local") turns. The SPA runs the model with WebLLM and
- * posts the finished turn back; the server stores it without a generation, a quota
- * reservation, a usage event, or a ledger entry.
- */
 
 export interface LocalTextPartInput {
   readonly type: 'text';
@@ -43,6 +37,14 @@ export interface LocalReplyInput {
   readonly clientUsage?: LocalClientUsage | undefined;
 }
 
+export interface LocalCompactionInput {
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly idempotencyKey: string;
+  readonly summary: string;
+  readonly throughSeq: number;
+}
+
 export interface LocalUserTurnPayload {
   readonly userMessage: WireMessage;
 }
@@ -51,14 +53,30 @@ export interface LocalReplyPayload {
   readonly assistantMessage: WireMessage;
 }
 
+export interface LocalCompactionPayload {
+  readonly localCompaction: {
+    readonly summary: string;
+    readonly throughSeq: number;
+    readonly updatedAt: string;
+  };
+}
+
 export interface LocalOutcome<TPayload> {
   readonly replayed: boolean;
   readonly payload: TPayload;
 }
 
+export interface LocalTitleInput {
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly title: string;
+}
+
 export interface ClientMessageService {
   saveUserTurn(input: LocalUserTurnInput): Promise<LocalOutcome<LocalUserTurnPayload>>;
   saveReply(input: LocalReplyInput): Promise<LocalOutcome<LocalReplyPayload>>;
+  saveLocalCompaction(input: LocalCompactionInput): Promise<LocalOutcome<LocalCompactionPayload>>;
+  saveLocalTitle(input: LocalTitleInput): Promise<void>;
 }
 
 export interface ClientMessageDeps {
@@ -71,9 +89,10 @@ export interface ClientMessageDeps {
 
 const USER_TURN_ENDPOINT = 'POST /api/conversations/:id/messages/local';
 const LOCAL_REPLY_ENDPOINT = 'POST /api/conversations/:id/messages/:mid/local-reply';
+const LOCAL_COMPACTION_ENDPOINT = 'POST /api/conversations/:id/local-compaction';
+const MAX_LOCAL_SUMMARY_CHARS = 4000;
 
 export function createClientMessageService(deps: ClientMessageDeps): ClientMessageService {
-  /** The conversation must exist, be owned by the caller, and run a browser-executed model. */
   async function requireLocalConversation(userId: string, conversationId: string) {
     const conversation = await deps.conversations.findByIdForUser(conversationId, userId);
     if (conversation === null) {
@@ -144,7 +163,7 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
   return {
     async saveUserTurn(input) {
       const conversation = await requireLocalConversation(input.userId, input.conversationId);
-      const text = assertTextOnly(input.parts);
+      assertTextOnly(input.parts);
       const hash = requestHash({
         conversationId: input.conversationId,
         parts: input.parts.map((part) => ({ type: part.type, text: part.text })),
@@ -202,14 +221,6 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
 
         await deps.conversations.insertMessage(message, tx);
         await deps.conversations.insertParts(parts, tx);
-
-        if (conversation.messageCount === 0) {
-          await deps.conversations.setTitleIfDefault(
-            conversation.id,
-            deriveTitleFromText(text),
-            tx,
-          );
-        }
 
         const payload: LocalUserTurnPayload = {
           userMessage: toWireMessage(message, parts, null),
@@ -325,8 +336,138 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
         return { replayed: false, payload };
       });
     },
+
+    async saveLocalCompaction(input) {
+      const conversation = await requireLocalConversation(input.userId, input.conversationId);
+      const summary = input.summary.trim();
+      if (summary.length === 0 || summary.length > MAX_LOCAL_SUMMARY_CHARS) {
+        throw new AppError('invalid_request', 'The summary is empty or too long.', {
+          details: { fields: [{ field: 'summary', message: 'Use 1 to 4000 characters.' }] },
+        });
+      }
+      const hash = requestHash({
+        conversationId: input.conversationId,
+        summary,
+        throughSeq: input.throughSeq,
+      });
+
+      return withTransaction(async (tx) => {
+        const claim = await deps.generations.claimIdempotencyKey(
+          {
+            userId: input.userId,
+            key: input.idempotencyKey,
+            endpoint: LOCAL_COMPACTION_ENDPOINT,
+            requestHash: hash,
+            expiresAt: new Date(deps.clock.now().getTime() + 24 * 60 * 60 * 1000),
+          },
+          tx,
+        );
+        if (!claim.claimed) {
+          if (claim.stored.requestHash !== hash) {
+            throw new AppError(
+              'idempotency_key_reuse',
+              'This idempotency key was used with a different request.',
+            );
+          }
+          if (claim.stored.responseStatus === 0 || !claim.stored.responseBody) {
+            throw new AppError(
+              'conflict',
+              'This compaction is currently being saved. Try again shortly.',
+            );
+          }
+          return {
+            replayed: true,
+            payload: claim.stored.responseBody as LocalCompactionPayload,
+          };
+        }
+
+        const anchor = await deps.conversations.findMessageBySeq(
+          conversation.id,
+          input.throughSeq,
+          tx,
+        );
+        if (anchor === null || anchor.role !== 'assistant' || anchor.status !== 'complete') {
+          throw new AppError(
+            'invalid_request',
+            'The compaction anchor must be a completed assistant message.',
+            {
+              details: {
+                fields: [
+                  { field: 'throughSeq', message: 'Anchor a completed assistant message.' },
+                ],
+              },
+            },
+          );
+        }
+
+        const now = deps.clock.now();
+        const latest = await deps.conversations.listMessagesWithParts(
+          { conversationId: conversation.id, limit: 1, before: null },
+          tx,
+        );
+        const newest = latest.items[0]?.message;
+        if (newest === undefined || input.throughSeq > newest.seq - 2) {
+          throw new AppError(
+            'invalid_request',
+            'The compaction anchor must leave the most recent turns in the prompt.',
+            {
+              details: {
+                fields: [
+                  { field: 'throughSeq', message: 'Anchor an older assistant message.' },
+                ],
+              },
+            },
+          );
+        }
+
+        const stored = await deps.conversations.setLocalCompaction(
+          {
+            conversationId: conversation.id,
+            userId: input.userId,
+            summary,
+            throughSeq: input.throughSeq,
+            updatedAt: now,
+          },
+          tx,
+        );
+        if (!stored) {
+          throw new AppError(
+            'conflict',
+            'The compaction anchor is not newer than the stored one.',
+          );
+        }
+
+        const payload: LocalCompactionPayload = {
+          localCompaction: {
+            summary,
+            throughSeq: input.throughSeq,
+            updatedAt: now.toISOString(),
+          },
+        };
+        await deps.generations.storeIdempotentResponse(
+          {
+            userId: input.userId,
+            key: input.idempotencyKey,
+            responseStatus: 200,
+            responseBody: payload,
+          },
+          tx,
+        );
+        return { replayed: false, payload };
+      });
+    },
+
+    async saveLocalTitle(input) {
+      const conversation = await requireLocalConversation(input.userId, input.conversationId);
+      const title = normalizeGeneratedTitle(input.title);
+      if (title === null) {
+        throw new AppError('invalid_request', 'The title is empty.');
+      }
+      await withTransaction((tx) =>
+        deps.conversations.setTitleIfDefault(conversation.id, title, tx),
+      );
+    },
   };
 }
 
-/** Mirrors the server send path's content cap so both paths reject the same oversized turn. */
 const MAX_LOCAL_CONTENT_CHARS = 200_000;

@@ -4,6 +4,10 @@ export interface Conversation {
   readonly modelId: string;
   readonly title: string;
   readonly messageCount: number;
+  readonly localCompaction?: {
+    readonly summary: string;
+    readonly throughSeq: number;
+  };
   readonly lastMessageAt: Date | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;

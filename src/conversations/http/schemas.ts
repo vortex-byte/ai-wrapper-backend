@@ -121,6 +121,19 @@ export const LocalReplyBodySchema = z
   })
   .strict();
 
+export const LocalTitleBodySchema = z
+  .object({
+    title: z.string().trim().min(1).max(400),
+  })
+  .strict();
+
+export const LocalCompactionBodySchema = z
+  .object({
+    summary: z.string().trim().min(1).max(4000),
+    throughSeq: z.number().int().min(1),
+  })
+  .strict();
+
 export const IdempotencyKeySchema = z.uuid();
 
 export type CreateConversationBody = z.infer<typeof CreateConversationBodySchema>;

@@ -209,6 +209,59 @@ async function localReply(
   );
 }
 
+async function localCompaction(
+  conversationId: string,
+  cookie: string,
+  csrfToken: string,
+  options: { key: string; body: unknown },
+): Promise<Response> {
+  return app.request(
+    new Request(`http://localhost/api/conversations/${conversationId}/local-compaction`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: ORIGIN,
+        Cookie: cookie,
+        'X-CSRF-Token': csrfToken,
+        'Idempotency-Key': options.key,
+      },
+      body: JSON.stringify(options.body),
+    }),
+  );
+}
+
+interface StoredLocalTurn {
+  readonly anchorSeq: number;
+}
+
+async function storeLocalTurn(
+  conversationId: string,
+  cookie: string,
+  csrfToken: string,
+): Promise<StoredLocalTurn> {
+  let anchorSeq = 0;
+  for (let turn = 0; turn < 3; turn += 1) {
+    const turnRes = await localTurn(conversationId, cookie, csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: 'Plan a trip to Kyoto' }] },
+    });
+    expect(turnRes.status).toBe(201);
+    const turnBody = (await turnRes.json()) as { data: { userMessage: { id: string } } };
+    const replyRes = await localReply(conversationId, turnBody.data.userMessage.id, cookie, csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: 'Three days in Kyoto.' }], finishReason: 'stop' },
+    });
+    expect(replyRes.status).toBe(201);
+    if (turn === 1) {
+      const replyBody = (await replyRes.json()) as {
+        data: { assistantMessage: { seq: number } };
+      };
+      anchorSeq = replyBody.data.assistantMessage.seq;
+    }
+  }
+  return { anchorSeq };
+}
+
 describe('Local (browser-executed) message persistence (real PostgreSQL)', () => {
   beforeEach(async () => {
     await resetDatabase();
@@ -290,6 +343,83 @@ describe('Local (browser-executed) message persistence (real PostgreSQL)', () =>
     expect(metadata.rows[0]?.metadata['local']).toEqual({
       clientUsage: { inputTokens: 412, outputTokens: 96 },
     });
+  });
+
+  it('stores the browser-generated title for a local conversation', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('local-title-api@corp.example');
+    const auth = await loginAs('local-title-api@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    const turnRes = await localTurn(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: 'Plan a trip to Kyoto' }] },
+    });
+    expect(turnRes.status).toBe(201);
+
+    const titleRes = await app.request(
+      new Request(`http://localhost/api/conversations/${convId}/title/local`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          Cookie: auth.cookie,
+          'X-CSRF-Token': auth.csrfToken,
+        },
+        body: JSON.stringify({ title: '  "Kyoto trip plan" ' }),
+      }),
+    );
+    expect(titleRes.status).toBe(200);
+
+    const row = await getPool().query<{ title: string }>(
+      'SELECT title FROM conversations WHERE id = $1',
+      [convId],
+    );
+    expect(row.rows[0]?.title).toBe('Kyoto trip plan');
+  });
+
+  it('ignores a browser title for a conversation the user already renamed', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('local-title-rename@corp.example');
+    const auth = await loginAs('local-title-rename@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    await localTurn(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { parts: [{ type: 'text', text: 'Plan a trip to Kyoto' }] },
+    });
+    await app.request(
+      new Request(`http://localhost/api/conversations/${convId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          Cookie: auth.cookie,
+          'X-CSRF-Token': auth.csrfToken,
+        },
+        body: JSON.stringify({ title: 'My own title' }),
+      }),
+    );
+
+    const titleRes = await app.request(
+      new Request(`http://localhost/api/conversations/${convId}/title/local`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          Cookie: auth.cookie,
+          'X-CSRF-Token': auth.csrfToken,
+        },
+        body: JSON.stringify({ title: 'Late browser title' }),
+      }),
+    );
+    expect(titleRes.status).toBe(200);
+
+    const row = await getPool().query<{ title: string }>(
+      'SELECT title FROM conversations WHERE id = $1',
+      [convId],
+    );
+    expect(row.rows[0]?.title).toBe('My own title');
   });
 
   it('replays the original response for a repeated Idempotency-Key', async () => {
@@ -469,5 +599,212 @@ describe('Local (browser-executed) message persistence (real PostgreSQL)', () =>
     expect(local?.local?.tier).toBe('small');
     expect(local?.limits.maxFilesPerMessage).toBe(0);
     expect(local?.limits.maxImagesPerMessage).toBe(0);
+  });
+
+  it('stores a browser-side compaction summary on the conversation', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction@corp.example');
+    const auth = await loginAs('compaction@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const res = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: '  Pengguna merencanakan perjalanan tiga hari ke Kyoto.  ', throughSeq: stored.anchorSeq },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      data: { localCompaction: { summary: string; throughSeq: number; updatedAt: string } };
+    };
+    expect(body.data.localCompaction.summary).toBe('Pengguna merencanakan perjalanan tiga hari ke Kyoto.');
+    expect(body.data.localCompaction.throughSeq).toBe(stored.anchorSeq);
+
+    const detailRes = await app.request(
+      new Request(`http://localhost/api/conversations/${convId}`, {
+        headers: { Cookie: auth.cookie },
+      }),
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as {
+      data: { localCompaction: { summary: string; throughSeq: number } | null };
+    };
+    expect(detail.data.localCompaction).toEqual({
+      summary: 'Pengguna merencanakan perjalanan tiga hari ke Kyoto.',
+      throughSeq: stored.anchorSeq,
+    });
+
+    const row = await getPool().query<{
+      local_summary: string | null;
+      local_summary_through_seq: string | null;
+    }>(
+      'SELECT local_summary, local_summary_through_seq FROM conversations WHERE id = $1',
+      [convId],
+    );
+    expect(row.rows[0]?.local_summary).toBe(
+      'Pengguna merencanakan perjalanan tiga hari ke Kyoto.',
+    );
+    expect(Number(row.rows[0]?.local_summary_through_seq)).toBe(stored.anchorSeq);
+  });
+
+  it('rejects a compaction anchor that is not a completed assistant message', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('anchor@corp.example');
+    const auth = await loginAs('anchor@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const onUserMessage = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan.', throughSeq: 1 },
+    });
+    expect(onUserMessage.status).toBe(400);
+    expect(((await onUserMessage.json()) as { code: string }).code).toBe('invalid_request');
+
+    const missing = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan.', throughSeq: 99 },
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  it('rejects a compaction anchor that is not newer than the stored one', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('stale-anchor@corp.example');
+    const auth = await loginAs('stale-anchor@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const first = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan pertama.', throughSeq: stored.anchorSeq },
+    });
+    expect(first.status).toBe(200);
+
+    const stale = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan kedua.', throughSeq: stored.anchorSeq },
+    });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { code: string }).code).toBe('conflict');
+  });
+
+  it('lets exactly one compaction win when two race for the same anchor', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction-race@corp.example');
+    const auth = await loginAs('compaction-race@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const [first, second] = await Promise.all([
+      localCompaction(convId, auth.cookie, auth.csrfToken, {
+        key: Bun.randomUUIDv7(),
+        body: { summary: 'Ringkasan A.', throughSeq: stored.anchorSeq },
+      }),
+      localCompaction(convId, auth.cookie, auth.csrfToken, {
+        key: Bun.randomUUIDv7(),
+        body: { summary: 'Ringkasan B.', throughSeq: stored.anchorSeq },
+      }),
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+
+    const row = await getPool().query<{
+      local_summary: string | null;
+      local_summary_through_seq: string | null;
+    }>(
+      'SELECT local_summary, local_summary_through_seq FROM conversations WHERE id = $1',
+      [convId],
+    );
+    expect(['Ringkasan A.', 'Ringkasan B.']).toContain(row.rows[0]?.local_summary);
+    expect(Number(row.rows[0]?.local_summary_through_seq)).toBe(stored.anchorSeq);
+  });
+
+  it('rejects an anchor that would drop the most recent turns', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction-recent@corp.example');
+    const auth = await loginAs('compaction-recent@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const res = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan.', throughSeq: 6 },
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code: string }).code).toBe('invalid_request');
+  });
+
+  it('replays the compaction response for the same idempotency key', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction-replay@corp.example');
+    const auth = await loginAs('compaction-replay@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const key = Bun.randomUUIDv7();
+    const body = { summary: 'Ringkasan.', throughSeq: stored.anchorSeq };
+    const first = await localCompaction(convId, auth.cookie, auth.csrfToken, { key, body });
+    expect(first.status).toBe(200);
+
+    const replay = await localCompaction(convId, auth.cookie, auth.csrfToken, { key, body });
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get('idempotency-replayed')).toBe('true');
+
+    const reuse = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key,
+      body: { summary: 'Ringkasan berbeda.', throughSeq: stored.anchorSeq },
+    });
+    expect(reuse.status).toBe(422);
+    expect(((await reuse.json()) as { code: string }).code).toBe('idempotency_key_reuse');
+  });
+
+  it('rejects compaction for a server-executed model', async () => {
+    const modelId = await seedServerModel();
+    await seedUser('compaction-server@corp.example');
+    const auth = await loginAs('compaction-server@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    const res = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan.', throughSeq: 1 },
+    });
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { code: string }).code).toBe('unsupported_for_model');
+  });
+
+  it("returns 404 for compaction on another user's conversation", async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction-owner@corp.example');
+    await seedUser('compaction-stranger@corp.example');
+    const ownerAuth = await loginAs('compaction-owner@corp.example');
+    const strangerAuth = await loginAs('compaction-stranger@corp.example');
+    const convId = await createConversation(ownerAuth.cookie, ownerAuth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, ownerAuth.cookie, ownerAuth.csrfToken);
+
+    const res = await localCompaction(convId, strangerAuth.cookie, strangerAuth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: { summary: 'Ringkasan.', throughSeq: stored.anchorSeq },
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { code: string }).code).toBe('not_found');
+  });
+
+  it('rejects unknown fields on the compaction body', async () => {
+    const modelId = await seedLocalModel();
+    await seedUser('compaction-strict@corp.example');
+    const auth = await loginAs('compaction-strict@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+    const stored = await storeLocalTurn(convId, auth.cookie, auth.csrfToken);
+
+    const res = await localCompaction(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      body: {
+        summary: 'Ringkasan.',
+        throughSeq: stored.anchorSeq,
+        systemPrompt: 'override',
+      },
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code: string }).code).toBe('invalid_request');
   });
 });

@@ -22,6 +22,14 @@ export interface CreateConversationInput {
   readonly title: string;
 }
 
+export interface SetLocalCompactionInput {
+  readonly conversationId: string;
+  readonly userId: string;
+  readonly summary: string;
+  readonly throughSeq: number;
+  readonly updatedAt: Date;
+}
+
 export interface ListMessagesQuery {
   readonly conversationId: string;
   readonly limit: number;
@@ -76,6 +84,15 @@ export interface ConversationRepository {
     title: string,
     tx?: TransactionContext,
   ): Promise<void>;
+
+  /** Moves the anchor forward; `false` when the stored one is at or past it. */
+  setLocalCompaction(input: SetLocalCompactionInput, tx?: TransactionContext): Promise<boolean>;
+
+  findMessageBySeq(
+    conversationId: string,
+    seq: number,
+    tx?: TransactionContext,
+  ): Promise<Message | null>;
 
   /** Single-turn sequence allocator (e.g. for retrying an assistant message). */
   allocateSeq(

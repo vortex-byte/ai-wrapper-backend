@@ -19,6 +19,7 @@ import type {
   ListConversationsQuery,
   ListMessagesQuery,
   PurgeableAttachmentRef,
+  SetLocalCompactionInput,
 } from '../ports/conversation-repository.ts';
 
 const conversationColumns = {
@@ -27,6 +28,8 @@ const conversationColumns = {
   modelId: conversations.modelId,
   title: conversations.title,
   messageCount: conversations.messageCount,
+  localSummary: conversations.localSummary,
+  localSummaryThroughSeq: conversations.localSummaryThroughSeq,
   lastMessageAt: conversations.lastMessageAt,
   createdAt: conversations.createdAt,
   updatedAt: conversations.updatedAt,
@@ -65,6 +68,8 @@ interface ConversationRow {
   modelId: string;
   title: string;
   messageCount: number;
+  localSummary: string | null;
+  localSummaryThroughSeq: number | null;
   lastMessageAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -111,6 +116,9 @@ function toConversation(row: ConversationRow): Conversation {  return {
     modelId: row.modelId,
     title: row.title,
     messageCount: row.messageCount,
+    ...(row.localSummary !== null && row.localSummaryThroughSeq !== null
+      ? { localCompaction: { summary: row.localSummary, throughSeq: Number(row.localSummaryThroughSeq) } }
+      : {}),
     lastMessageAt: row.lastMessageAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -276,6 +284,55 @@ export class DrizzleConversationRepository implements ConversationRepository {
     if (!row) return null;
     const assistantSeq = row.messageCount;
     return { userSeq: assistantSeq - 1, assistantSeq };
+  }
+
+  async setLocalCompaction(
+    input: SetLocalCompactionInput,
+    tx?: TransactionContext,
+  ): Promise<boolean> {
+    const rows = await runDb(tx)
+      .update(conversations)
+      .set({
+        localSummary: input.summary,
+        localSummaryThroughSeq: input.throughSeq,
+        updatedAt: input.updatedAt,
+      })
+      .where(
+        and(
+          eq(conversations.id, input.conversationId),
+          eq(conversations.userId, input.userId),
+          isNull(conversations.deletedAt),
+          or(
+            isNull(conversations.localSummaryThroughSeq),
+            lt(conversations.localSummaryThroughSeq, input.throughSeq),
+          ),
+        ),
+      )
+      .returning({ id: conversations.id });
+    return rows.length > 0;
+  }
+
+  async findMessageBySeq(
+    conversationId: string,
+    seq: number,
+    tx?: TransactionContext,
+  ): Promise<Message | null> {
+    const rows = await runDb(tx)
+      .select({
+        ...messageColumns,
+        generationId: generationJobs.id,
+      })
+      .from(messages)
+      .leftJoin(generationJobs, eq(generationJobs.assistantMessageId, messages.id))
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.seq, seq),
+          isNull(messages.supersededBy),
+        ),
+      )
+      .limit(1);
+    return rows[0] ? toMessage(rows[0]) : null;
   }
 
   async allocateSeq(

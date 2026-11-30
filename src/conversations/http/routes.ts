@@ -21,7 +21,9 @@ import {
   IdempotencyKeySchema,
   ListConversationsQuerySchema,
   ListMessagesQuerySchema,
+  LocalCompactionBodySchema,
   LocalReplyBodySchema,
+  LocalTitleBodySchema,
   LocalUserTurnBodySchema,
   RenameConversationBodySchema,
   RetryMessageBodySchema,
@@ -218,6 +220,40 @@ export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
     return c.json(ok(result.payload, 'Local reply saved.'), 201);
   });
 
+  routes.post('/conversations/:id/local-compaction', generationLimit, async (c) => {
+    const caller = c.get('auth');
+    if (!caller) throw new AppError('unauthenticated');
+
+    const idempotencyKey = readIdempotencyKey(c.req.header('idempotency-key'));
+    const body = await parseJsonBody(c, LocalCompactionBodySchema);
+
+    const result = await clientMessages.saveLocalCompaction({
+      userId: caller.user.id,
+      conversationId: c.req.param('id'),
+      idempotencyKey,
+      summary: body.summary,
+      throughSeq: body.throughSeq,
+    });
+
+    if (result.replayed) {
+      c.header('Idempotency-Replayed', 'true');
+    }
+    return c.json(ok(result.payload, 'Local compaction saved.'), 200);
+  });
+
+  routes.post('/conversations/:id/title/local', generationLimit, async (c) => {
+    const caller = c.get('auth');
+    if (!caller) throw new AppError('unauthenticated');
+
+    const body = await parseJsonBody(c, LocalTitleBodySchema);
+    await clientMessages.saveLocalTitle({
+      userId: caller.user.id,
+      conversationId: c.req.param('id'),
+      title: body.title,
+    });
+    return c.json(okEmpty('Title saved.'), 200);
+  });
+
   return routes;
 }
 
@@ -235,6 +271,7 @@ function toWireConversation(conversation: Conversation) {
 function toWireConversationDetail(conversation: Conversation) {
   return {
     ...toWireConversation(conversation),
+    localCompaction: conversation.localCompaction ?? null,
     updatedAt: conversation.updatedAt.toISOString(),
     modelLocked: conversation.messageCount > 0,
   };

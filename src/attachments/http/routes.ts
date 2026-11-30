@@ -4,6 +4,7 @@ import type { AuthService } from '@/auth/application/auth-service.ts';
 import type { Config } from '@/config/index.ts';
 import { AppError, isAppError } from '@/errors.ts';
 import { ok } from '@/http/envelope.ts';
+import { attachmentContentDisposition } from '@/http/content-disposition.ts';
 import { requireAuth } from '@/http/middleware/require-auth.ts';
 import { requireCsrf } from '@/http/middleware/require-csrf.ts';
 import { rateLimit, userRateLimit } from '@/http/middleware/rate-limit.ts';
@@ -57,7 +58,7 @@ interface WireRejectedAttachment {
 function toWireAttachment(attachment: Attachment): WireAttachment {
   return {
     id: attachment.id,
-    name: attachment.displayName,
+    name: attachment.downloadName,
     kind: attachment.kind,
     mimeType: attachment.detectedMime,
     sizeBytes: attachment.sizeBytes,
@@ -210,11 +211,12 @@ export function attachmentRoutes(input: {
       c.header('X-Content-Type-Options', 'nosniff');
       c.header('Content-Security-Policy', "sandbox; default-src 'none'");
       c.header('Cache-Control', 'private, no-store');
-      // Never reflect the raw upload name; always a sanitized copy.
-      const safeName = content.attachment.displayName.replace(/["\\\r\n]/g, '');
       c.header(
         'Content-Disposition',
-        `${isImage ? 'inline' : 'attachment'}; filename="${safeName}"`,
+        attachmentContentDisposition(
+          isImage ? 'inline' : 'attachment',
+          content.attachment.downloadName,
+        ),
       );
       if (content.partial) {
         c.header('Content-Range', `bytes ${content.start}-${content.end}/${content.totalBytes}`);

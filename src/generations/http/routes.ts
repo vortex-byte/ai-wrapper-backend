@@ -186,7 +186,10 @@ export function generationRoutes(deps: GenerationRoutesDeps): Hono<AppEnv> {
           );
           if (messageWithParts === null) return;
           const currentText = messageWithParts.parts.map((p) => p.textContent ?? '').join('');
-          if (currentText === lastEmittedText && messageWithParts.message.status === lastEmittedStatus) {
+          if (
+            currentText === lastEmittedText &&
+            messageWithParts.message.status === lastEmittedStatus
+          ) {
             return;
           }
           lastEmittedText = currentText;
@@ -206,6 +209,7 @@ export function generationRoutes(deps: GenerationRoutesDeps): Hono<AppEnv> {
                   position: p.position,
                   type: p.type,
                   text: p.textContent ?? '',
+                  ...(typeof p.data['name'] === 'string' ? { name: p.data['name'] } : {}),
                   ...(p.fileId !== null && p.fileId !== undefined
                     ? { fileId: p.fileId, downloadUrl: `/api/files/${p.fileId}/content` }
                     : {}),
@@ -223,7 +227,10 @@ export function generationRoutes(deps: GenerationRoutesDeps): Hono<AppEnv> {
           return;
         }
 
-        while (!isClosed && (currentRecord.status === 'pending' || currentRecord.status === 'generating')) {
+        while (
+          !isClosed &&
+          (currentRecord.status === 'pending' || currentRecord.status === 'generating')
+        ) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
           if (isClosed) break;
           await stream.write(':heartbeat\n\n');

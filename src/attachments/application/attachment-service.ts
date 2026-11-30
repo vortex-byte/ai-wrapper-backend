@@ -43,7 +43,7 @@ export interface AttachmentView {
   readonly conversationId: string;
   readonly origin: Attachment['origin'];
   readonly kind: Attachment['kind'];
-  readonly displayName: string;
+  readonly storedName: string;
   readonly detectedMime: string;
   readonly sizeBytes: number;
   readonly status: AttachmentStatus;
@@ -66,7 +66,7 @@ function toView(attachment: Attachment, extraction: FileExtraction | null): Atta
     conversationId: attachment.conversationId,
     origin: attachment.origin,
     kind: attachment.kind,
-    displayName: attachment.displayName,
+    storedName: attachment.displayName,
     detectedMime: attachment.detectedMime,
     sizeBytes: attachment.sizeBytes,
     status: attachment.status,
@@ -176,6 +176,7 @@ export class AttachmentService implements MessageFileLookup {
     }
 
     const retention = await readAttachmentRetention(this.settings);
+    const displayName = sanitizeDisplayName(input.fileName);
 
     const attachment: Attachment = {
       id,
@@ -185,7 +186,8 @@ export class AttachmentService implements MessageFileLookup {
       messagePartId: null,
       origin: 'input',
       kind: validation.kind,
-      displayName: sanitizeDisplayName(input.fileName),
+      displayName,
+      downloadName: displayName,
       declaredMime: input.declaredMime,
       detectedMime: validation.detectedMime,
       sizeBytes: stored.sizeBytes,
@@ -228,7 +230,7 @@ export class AttachmentService implements MessageFileLookup {
     const rows = await this.attachments.findManyByIdsForUser(attachmentIds, userId);
     return rows.map((attachment) => ({
       id: attachment.id,
-      name: attachment.displayName,
+      name: attachment.downloadName,
       mimeType: attachment.detectedMime,
       sizeBytes: attachment.sizeBytes,
       width: attachment.width,
@@ -309,7 +311,7 @@ export class AttachmentService implements MessageFileLookup {
     return {
       fileId: attachment.id,
       mimeType: attachment.detectedMime,
-      name: attachment.displayName,
+      name: attachment.downloadName,
       sizeBytes: attachment.sizeBytes,
       ...(attachment.width !== null ? { width: attachment.width } : {}),
       ...(attachment.height !== null ? { height: attachment.height } : {}),

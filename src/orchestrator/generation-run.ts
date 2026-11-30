@@ -52,7 +52,11 @@ export interface GenerationRunHooks {
   readonly onPartDone?: ((partId: string, text: string) => Promise<void>) | undefined;
   readonly onCompaction?: ((input: GenerationRunCompactionInput) => Promise<void>) | undefined;
   readonly onArtifact?:
-    ((input: GenerationRunArtifactInput) => Promise<{ attachmentId: string } | null>) | undefined;
+    | ((input: GenerationRunArtifactInput) => Promise<{
+        attachmentId: string;
+        downloadName: string;
+      } | null>)
+    | undefined;
   readonly onTextChunk?:
     ((partId: string, chunk: string, lastEventSeq: number) => void) | undefined;
   readonly onHeartbeat?: ((generationId: string) => Promise<void>) | undefined;
@@ -192,6 +196,7 @@ export class GenerationRun {
   private nextPartPosition = 0;
   /** File/image parts by adapter block index — `artifact_emitted` associates by index when given. */
   private readonly filePartIdsByIndex = new Map<number, string>();
+  private readonly filePartNames = new Map<string, string>();
   /** File parts opened in order — the fallback association for an index-less `artifact_emitted`. */
   private readonly openFilePartIds: string[] = [];
   private readonly completedFilePartIds = new Set<string>();
@@ -392,8 +397,7 @@ export class GenerationRun {
               code: event.error.category,
               message: event.error.safeMessage,
               retryable: event.error.retryable,
-              ...(event.error.internalMessage !== undefined &&
-              event.error.internalMessage !== ''
+              ...(event.error.internalMessage !== undefined && event.error.internalMessage !== ''
                 ? { detail: event.error.internalMessage }
                 : {}),
               ...(event.error.providerStatus !== undefined
@@ -564,11 +568,13 @@ export class GenerationRun {
           const filePartId = this.filePartIdForIndex(event.index) ?? this.currentPartId ?? '';
           // Hydration already resolved (or failed) this part; a duplicate must not flip a failed part back to complete.
           if (filePartId === '' || this.completedFilePartIds.has(filePartId)) break;
+          const name = this.filePartNames.get(filePartId);
           this.emitFrame('part.completed', {
             partId: filePartId,
             status: 'complete',
             fileId: event.fileId,
             downloadUrl: `/api/files/${event.fileId}/content`,
+            ...(name !== undefined ? { name } : {}),
           });
           break;
         }
@@ -616,6 +622,7 @@ export class GenerationRun {
     const position = this.nextPartPosition++;
     this.filePartIdsByIndex.set(index, partId);
     this.openFilePartIds.push(partId);
+    if (name !== undefined) this.filePartNames.set(partId, name);
 
     if (this.hooks?.onPartStarted !== undefined) {
       await this.hooks.onPartStarted({
@@ -667,6 +674,7 @@ export class GenerationRun {
     if (partId === null) return;
 
     let attachmentId: string | null = null;
+    let downloadName: string | null = null;
     if (this.hooks?.onArtifact !== undefined) {
       try {
         const result = await this.hooks.onArtifact({
@@ -679,6 +687,10 @@ export class GenerationRun {
           ...(event.revisedPrompt !== undefined ? { revisedPrompt: event.revisedPrompt } : {}),
         });
         attachmentId = result?.attachmentId ?? null;
+        downloadName = result?.downloadName ?? null;
+        if (result !== null && result !== undefined) {
+          this.filePartNames.set(partId, result.downloadName);
+        }
       } catch {
         attachmentId = null;
       }
@@ -693,6 +705,7 @@ export class GenerationRun {
             status: 'complete',
             fileId: attachmentId,
             downloadUrl: `/api/files/${attachmentId}/content`,
+            ...(downloadName !== null ? { name: downloadName } : {}),
           }
         : { partId, status: 'failed' },
     );

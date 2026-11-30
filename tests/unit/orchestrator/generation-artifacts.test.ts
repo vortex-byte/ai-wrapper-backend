@@ -121,7 +121,7 @@ function makeRun(
     idGen,
     config: { detachTimeoutSeconds: 60 },
     hooks: {
-      onArtifact: async () => ({ attachmentId: 'att-1' }),
+      onArtifact: async () => ({ attachmentId: 'att-1', downloadName: 'report.pdf' }),
       ...overrides,
     },
   });
@@ -193,6 +193,31 @@ describe('GenerationRun cloud-container tool events', () => {
       status: 'complete',
       fileId: 'att-1',
       downloadUrl: '/api/files/att-1/content',
+      name: 'report.pdf',
+    });
+  });
+
+  it('includes the resolved name when an adapter reports a stored file on part_done', async () => {
+    const { run } = makeRun([
+      {
+        type: 'part_started',
+        index: 0,
+        partType: 'file',
+        name: 'sales_quotation_vs_sales_order.md',
+        mimeType: 'text/markdown',
+      },
+      { type: 'part_done', index: 0, fileId: 'att-2' },
+      { type: 'finished', reason: 'stop' },
+    ]);
+
+    run.subscribe('s-1');
+    await run.start();
+
+    const completed = frames(run).find((f) => f.event === 'part.completed');
+    expect(completed?.data).toMatchObject({
+      status: 'complete',
+      fileId: 'att-2',
+      name: 'sales_quotation_vs_sales_order.md',
     });
   });
 

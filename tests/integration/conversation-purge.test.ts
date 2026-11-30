@@ -66,9 +66,9 @@ async function seedConversation(deletedDaysAgo: number | null): Promise<SeededCo
   const storageKey = `files/2026/08/${Bun.randomUUIDv7()}`;
   await pool.query(
     `INSERT INTO attachments
-       (id, owner_user_id, conversation_id, message_id, origin, kind, display_name,
+       (id, owner_user_id, conversation_id, message_id, origin, kind, display_name, download_name,
         detected_mime, size_bytes, sha256, storage_provider, storage_key, status, expires_at)
-     VALUES ($1, $2, $3, $4, 'input', 'document', 'notes.txt',
+     VALUES ($1, $2, $3, $4, 'input', 'document', 'notes.txt', 'notes.txt',
              'text/plain', 12, $5, 'local', $6, 'ready', '2026-09-01T00:00:00Z')`,
     [Bun.randomUUIDv7(), userId, conversationId, messageId, 'a'.repeat(64), storageKey],
   );

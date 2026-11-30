@@ -42,6 +42,7 @@ export interface Attachment {
   readonly origin: AttachmentOrigin;
   readonly kind: AttachmentKind;
   readonly displayName: string;
+  readonly downloadName: string;
   readonly declaredMime: string | null;
   readonly detectedMime: string;
   readonly sizeBytes: number;
@@ -147,23 +148,40 @@ export function mimeForKind(kind: SupportedUploadKind): string {
 }
 
 const MAX_DISPLAY_NAME = 120;
+const EXTENSION_PATTERN = /^[A-Za-z0-9]{1,8}$/;
+const DISALLOWED_NAME_CHARS = /[^\p{L}\p{N}._()\-[\]]/gu;
+
+interface SplitName {
+  readonly stem: string;
+  readonly extension?: string;
+}
+
+function splitExtension(name: string): SplitName {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return { stem: name };
+  const extension = name.slice(dot + 1);
+  if (!EXTENSION_PATTERN.test(extension)) return { stem: name };
+  return { stem: name.slice(0, dot), extension };
+}
 
 export function sanitizeDisplayName(raw: string): string {
-  const stripped = raw
+  const cleaned = raw
     .normalize('NFKC')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f]/g, '')
-    .replace(/[/\\]/g, '')
-    // Strip bidi/zero-width characters that can spoof extensions.
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
-    // Collapse `..` runs and drop leading/trailing dots: no traversal fragments survive.
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[/\\]+/g, '_')
     .replace(/\.{2,}/g, '.')
-    .replace(/^[.\s]+/, '')
-    .replace(/[.\s]+$/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (stripped.length === 0) return 'file';
-  return stripped.length <= MAX_DISPLAY_NAME ? stripped : stripped.slice(0, MAX_DISPLAY_NAME);
+    .replace(DISALLOWED_NAME_CHARS, '_')
+    .replace(/_+/g, '_');
+
+  const { stem, extension } = splitExtension(cleaned);
+  const maxStem =
+    extension === undefined ? MAX_DISPLAY_NAME : MAX_DISPLAY_NAME - extension.length - 1;
+  const trimmedStem = stem.replace(/^[._]+|[._]+$/g, '');
+  const truncatedStem = Array.from(trimmedStem).slice(0, maxStem).join('');
+  const safeStem = truncatedStem.length > 0 ? truncatedStem : 'file';
+  return extension === undefined ? safeStem : `${safeStem}.${extension}`;
 }
 
 function startsWith(bytes: Uint8Array, signature: readonly number[]): boolean {
@@ -444,7 +462,10 @@ export function validateUpload(request: UploadValidationRequest): UploadValidati
               ? FILE_LIMITS.perType.csv
               : FILE_LIMITS.perType.text;
   if (bytes.byteLength > perTypeCap) {
-    throw new AttachmentValidationError('file_too_large', 'The file exceeds the size limit for its type.');
+    throw new AttachmentValidationError(
+      'file_too_large',
+      'The file exceeds the size limit for its type.',
+    );
   }
 
   // Header bytes only: a pixel bomb must be rejected before anything decodes the image.
@@ -454,17 +475,26 @@ export function validateUpload(request: UploadValidationRequest): UploadValidati
   if (isImage) {
     const dims = probeImageDimensions(kind, bytes);
     if (dims === null) {
-      throw new AttachmentValidationError('unsupported_file_type', 'The image header could not be read.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'The image header could not be read.',
+      );
     }
     if (
       dims.width > FILE_LIMITS.maxImageDimension ||
       dims.height > FILE_LIMITS.maxImageDimension ||
       dims.width * dims.height > FILE_LIMITS.maxImagePixels
     ) {
-      throw new AttachmentValidationError('unsupported_file_type', 'The image dimensions exceed the limit.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'The image dimensions exceed the limit.',
+      );
     }
     if (kind === 'gif' && isAnimatedGif(bytes)) {
-      throw new AttachmentValidationError('unsupported_file_type', 'Animated images are not supported.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'Animated images are not supported.',
+      );
     }
     width = dims.width;
     height = dims.height;
@@ -480,10 +510,16 @@ export function validateUpload(request: UploadValidationRequest): UploadValidati
       );
     }
     if (zip.encrypted) {
-      throw new AttachmentValidationError('unsupported_file_type', 'Encrypted documents are not supported.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'Encrypted documents are not supported.',
+      );
     }
     if (zip.hasMacros) {
-      throw new AttachmentValidationError('unsupported_file_type', 'Macro-enabled documents are not supported.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'Macro-enabled documents are not supported.',
+      );
     }
     if (
       zip.entries > FILE_LIMITS.zip.maxEntries ||
@@ -492,14 +528,20 @@ export function validateUpload(request: UploadValidationRequest): UploadValidati
         bytes.byteLength > 0 &&
         zip.totalUncompressedBytes / bytes.byteLength > FILE_LIMITS.zip.maxCompressionRatio)
     ) {
-      throw new AttachmentValidationError('file_too_large', 'The document archive exceeds the expansion limits.');
+      throw new AttachmentValidationError(
+        'file_too_large',
+        'The document archive exceeds the expansion limits.',
+      );
     }
   }
 
   if (kind === 'pdf') {
     const pdf = inspectPdf(bytes);
     if (pdf.encrypted) {
-      throw new AttachmentValidationError('unsupported_file_type', 'Password-protected PDFs are not supported.');
+      throw new AttachmentValidationError(
+        'unsupported_file_type',
+        'Password-protected PDFs are not supported.',
+      );
     }
     if (pdf.hasJavascript) {
       throw new AttachmentValidationError(

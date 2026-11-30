@@ -510,7 +510,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
               type: att?.kind === 'image' ? 'image' : 'document',
               status: 'complete',
               textContent: null,
-              data: att ? { name: att.displayName, mimeType: att.detectedMime } : {},
+              data: att ? { name: att.downloadName, mimeType: att.detectedMime } : {},
               fileId: part.fileId,
               createdAt: now,
               updatedAt: now,

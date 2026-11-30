@@ -85,7 +85,16 @@ cp .env.example .env
 | `SESSION_ABSOLUTE_MINUTES` | Maximum lifetime of a session (idle timeout is admin Settings → `security.config`) | `1440` |
 | `STORAGE_LOCAL_ROOT` | Directory for file uploads and hydrated artifacts | `./.var/files` |
 | `STORAGE_MIN_FREE_MIB` | Minimum free disk space before rejecting uploads | `512` |
-| `MAX_ACTIVE_GENERATIONS` | Maximum concurrent streaming generations per process | `2` |
+| `MAX_ACTIVE_GENERATIONS` | Maximum concurrent streaming generations per process (set to the measured ceiling; `150` on the VPS) | `200` |
+| `GENERATION_DETACH_TIMEOUT_SECONDS` | Grace before an abandoned stream is cancelled (`10`–`900`; the PRD default is 60) | `60` |
+| `CHECKPOINT_INTERVAL_MS` | Checkpoint tick; larger values mean fewer per-stream `UPDATE`s | `1000` |
+| `CHECKPOINT_MIN_BYTES` | Skip a tick's flush below this many buffered bytes (`0` = flush every tick) | `0` |
+| `CHECKPOINT_MAX_BUFFER_BYTES` | Flush immediately once this much text is buffered | `2048` |
+| `DB_POOL_MAX` | Connections in the hot-path pool | `20` |
+| `DB_REPORTING_POOL_MAX` | Connections in the separate reporting/admin pool | `5` |
+| `DB_STATEMENT_TIMEOUT_MS` | Per-statement ceiling on the hot pool (`0` disables) | `0` |
+| `MAX_REQUEST_BODY_BYTES` | Hard ceiling for one HTTP request body | `40 MiB` |
+| `ASYNC_EXTRACTION` | Extract uploaded documents on the worker role instead of the request | `false` |
 | `ALLOWED_ORIGINS` | Comma-separated allowlist of allowed CORS origins | `""` |
 | `LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
 | `LOG_DIR` | Directory path for rotating log files | `./.var/logs` |

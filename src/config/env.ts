@@ -15,6 +15,20 @@ const optionalString = z.preprocess(
   z.string().min(1).optional(),
 );
 
+/** Env booleans arrive as strings; accept the usual spellings and a real boolean in tests. */
+function envBoolean(fallback: boolean) {
+  return z.preprocess((value) => {
+    if (value === undefined) return fallback;
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      const v = value.trim().toLowerCase();
+      if (['true', '1', 'yes', 'on'].includes(v)) return true;
+      if (['false', '0', 'no', 'off', ''].includes(v)) return false;
+    }
+    return value;
+  }, z.boolean());
+}
+
 export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -25,6 +39,10 @@ export const EnvSchema = z
 
     DATABASE_URL: z.string().min(1),
     DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(20),
+    /** Reporting/admin reads get their own pool so a slow export cannot starve a stream's checkpoint. */
+    DB_REPORTING_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
+    /** Applied to the hot pool only; 0 disables the per-statement ceiling. */
+    DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(0),
     TEST_DATABASE_URL: optionalString,
     // Consumed **only** by the migration CLI (src/cli/migration-env.ts) — never by the server.
     MIGRATION_DATABASE_URL: optionalString,
@@ -36,9 +54,25 @@ export const EnvSchema = z
 
     STORAGE_LOCAL_ROOT: z.string().min(1).default('./.var/files'),
     STORAGE_MIN_FREE_MIB: z.coerce.number().int().min(0).default(512),
+    /** Hard ceiling for one HTTP request body; must exceed the 30 MiB attachment cap. */
+    MAX_REQUEST_BODY_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(200 * 1024 * 1024)
+      .default(40 * 1024 * 1024),
+    /** Extract uploaded documents on the worker role instead of the request that serves SSE. */
+    ASYNC_EXTRACTION: envBoolean(false),
 
     MAX_ACTIVE_GENERATIONS: z.coerce.number().int().min(1).default(200),
     GENERATION_DETACH_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(900).default(60),
+
+    // Checkpoint cadence. Defaults reproduce the PRD policy (≈1 s / 2 KB); the scaling profile
+    // relaxes them together, because a checkpoint write is the dominant per-stream DB cost.
+    CHECKPOINT_INTERVAL_MS: z.coerce.number().int().min(200).max(10_000).default(1000),
+    /** Do not flush less than this many bytes on a tick; 0 flushes every tick (today's behaviour). */
+    CHECKPOINT_MIN_BYTES: z.coerce.number().int().min(0).max(65_536).default(0),
+    CHECKPOINT_MAX_BUFFER_BYTES: z.coerce.number().int().min(512).max(65_536).default(2048),
 
     PASSWORD_MIN_LENGTH: z.coerce.number().int().min(8).max(256).default(8),
 
@@ -77,6 +111,17 @@ export const EnvSchema = z
 
     JOB_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(1000),
     JOB_POLL_INTERVAL_IDLE_MS: z.coerce.number().int().min(100).default(5000),
+  })
+  .superRefine((value, ctx) => {
+    // Enqueued extraction jobs need a consumer; an api-only process would leave uploads
+    // `processing` forever and the SPA would poll until the attachment expires.
+    if (value.ASYNC_EXTRACTION && value.ROLE === 'api') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ASYNC_EXTRACTION'],
+        message: 'ASYNC_EXTRACTION=true requires ROLE=worker or ROLE=all.',
+      });
+    }
   });
 
 export type Config = z.infer<typeof EnvSchema>;

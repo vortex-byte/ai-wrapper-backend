@@ -10,6 +10,7 @@ describe('Subscriber', () => {
       event: 'message.created',
       data: '{}',
       byteLength: 20,
+      serialized: 'frame-1',
     };
 
     subscriber.push(frame);
@@ -39,12 +40,14 @@ describe('Subscriber', () => {
       event: 'text.delta',
       data: '12345',
       byteLength: 30,
+      serialized: 'frame-1',
     };
     const frame2: SSEFrame = {
       id: 2,
       event: 'text.delta',
       data: '67890',
       byteLength: 30, // 30 + 30 = 60 > 50
+      serialized: 'frame-2',
     };
 
     expect(subscriber.push(frame1)).toBe(true);

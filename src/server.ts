@@ -30,6 +30,8 @@ function boot(): void {
       port: config.PORT,
       fetch: app.fetch,
       idleTimeout: 120,
+      // Bounds memory for one multipart upload; above the 30 MiB attachment cap by design.
+      maxRequestBodySize: config.MAX_REQUEST_BODY_BYTES,
     });
 
     logger.info(

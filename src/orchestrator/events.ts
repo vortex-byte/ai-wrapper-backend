@@ -116,15 +116,29 @@ export interface SSEFrame {
   readonly event: SSEEventType;
   readonly data: string;
   readonly byteLength: number;
+  /** Exact wire bytes for this frame; rendered once when the frame is created. */
+  readonly serialized: string;
   /** When true, this is an SSE comment keep-alive (`:heartbeat`) rather than a named event. */
   readonly comment?: boolean | undefined;
 }
 
 export function formatSSE(frame: SSEFrame): string {
   if (frame.comment === true) return formatHeartbeat();
-  return `id: ${frame.id}\nevent: ${frame.event}\ndata: ${frame.data}\n\n`;
+  return frame.serialized;
 }
 
 export function formatHeartbeat(): string {
   return ':heartbeat\n\n';
+}
+
+/** A keep-alive frame. Zero bytes against subscriber queues; never stored in the ring buffer. */
+export function heartbeatFrame(): SSEFrame {
+  return {
+    id: 0,
+    event: 'generation.state',
+    data: '',
+    byteLength: 0,
+    comment: true,
+    serialized: formatHeartbeat(),
+  };
 }

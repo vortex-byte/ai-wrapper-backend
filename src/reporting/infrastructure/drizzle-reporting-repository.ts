@@ -1,5 +1,5 @@
 import { and, desc, eq, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
-import { runDb } from '@/db/client.ts';
+import { runReportingDb } from '@/db/client.ts';
 import {
   aiModelPrices,
   aiModels,
@@ -91,7 +91,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
       };
     };
 
-    const db = runDb(tx);
+    const db = runReportingDb(tx);
 
     switch (query.groupBy) {
       case 'user': {
@@ -192,7 +192,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
   }
 
   async usageSummary(query: UsageWindowQuery, tx?: TransactionContext): Promise<UsageSummaryRow> {
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         totalRequests: sql<number>`count(*)::int`,
         totalFailedRequests: sql<number>`count(*) FILTER (WHERE ${usageEvents.outcome} = 'failed')::int`,
@@ -229,7 +229,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
     query: RecentRequestQuery,
     tx?: TransactionContext,
   ): Promise<readonly RecentRequestRow[]> {
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         id: usageEvents.id,
         model: aiModels.apiModelId,
@@ -275,7 +275,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
     const where = WINDOW_START_CLAUSE(query.from, query.to, query.divisionId);
     const tokenExpr = sql<number>`COALESCE(sum(${usageEvents.inputTokens} + ${usageEvents.outputTokens}), 0)::bigint`;
 
-    const db = runDb(tx);
+    const db = runReportingDb(tx);
 
     const providerQuery = db
       .select({
@@ -335,7 +335,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
   ): Promise<readonly UsageTimeseriesRow[]> {
     const interval = query.interval === 'hour' ? 'hour' : 'day';
     const bucket = sql<string>`to_char(date_trunc(${sql.raw(`'${interval}'`)}, ${usageEvents.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI')`;
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         bucket,
         tokens: sql<number>`COALESCE(sum(${usageEvents.inputTokens} + ${usageEvents.outputTokens}), 0)::bigint`,
@@ -360,7 +360,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
     tx?: TransactionContext,
   ): Promise<readonly ModelUsageRow[]> {
     const where = WINDOW_START_CLAUSE(query.from, query.to, query.divisionId);
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         modelId: aiModels.id,
         apiModelId: aiModels.apiModelId,
@@ -378,7 +378,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
       .where(where)
       .groupBy(aiModels.id, aiModels.apiModelId, aiModels.displayName, aiProviders.displayName);
 
-    const prices = await runDb(tx)
+    const prices = await runReportingDb(tx)
       .select({
         modelId: aiModelPrices.modelId,
         inputMicrosPerMtok: aiModelPrices.inputMicrosPerMtok,
@@ -443,7 +443,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
       if (keyset !== undefined) conditions.push(keyset);
     }
 
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         id: errorEvents.id,
         occurredAt: errorEvents.occurredAt,
@@ -496,7 +496,7 @@ export class DrizzleReportingRepository implements ReportingRepository {
       if (keyset !== undefined) conditions.push(keyset);
     }
 
-    const rows = await runDb(tx)
+    const rows = await runReportingDb(tx)
       .select({
         id: auditLogs.id,
         actorUserId: auditLogs.actorUserId,

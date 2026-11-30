@@ -13,6 +13,7 @@ function model(overrides: Partial<ModelRecord> = {}): ModelRecord {
     displayName: 'GPT-5.1',
     description: null,
     status: 'active',
+    visible: true,
     capabilities: {
       streaming: true,
       vision: true,

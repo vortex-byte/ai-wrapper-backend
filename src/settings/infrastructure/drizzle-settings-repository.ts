@@ -27,7 +27,8 @@ function toSetting<T>(row: SettingRow): SystemSetting<T> {
 
   return {
     key: row.key,
-    value: parseSettingValue<T>(row.key, row.value),
+    // why: the row is validated by its key's schema; T is the caller's expectation of it.
+    value: parseSettingValue(row.key, row.value).value as T,
     version: row.version,
     updatedBy,
     updatedAt: row.updatedAt,

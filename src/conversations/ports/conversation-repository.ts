@@ -71,11 +71,7 @@ export interface ConversationRepository {
   ): Promise<{ userSeq: number; assistantSeq: number } | null>;
 
   /** Bump the title only when it is still the default (first-message auto-title). */
-  setTitleIfDefault(
-    id: string,
-    title: string,
-    tx?: TransactionContext,
-  ): Promise<void>;
+  setTitleIfDefault(id: string, title: string, tx?: TransactionContext): Promise<void>;
 
   /** Single-turn sequence allocator (e.g. for retrying an assistant message). */
   allocateSeq(
@@ -125,11 +121,7 @@ export interface ConversationRepository {
     tx?: TransactionContext,
   ): Promise<number>;
 
-  appendPartText(
-    partId: string,
-    chunk: string,
-    tx?: TransactionContext,
-  ): Promise<void>;
+  appendPartText(partId: string, chunk: string, tx?: TransactionContext): Promise<void>;
 
   listMessagesWithParts(
     query: ListMessagesQuery,

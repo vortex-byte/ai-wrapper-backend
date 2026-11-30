@@ -599,6 +599,101 @@ describe('registry admin HTTP surface (real PostgreSQL)', () => {
     expect(toggle.status).toBe(200);
   });
 
+  it('refuses to disable or delete the provider and model configured for title generation', async () => {
+    await seedUser('super_admin', 'admin@corp.example');
+    const { cookie, csrfToken } = await loginAs('admin@corp.example');
+    const providerId = await readId(await createProvider(cookie, csrfToken));
+    const modelId = await readId(await createModel(cookie, csrfToken, providerId));
+
+    process.env['OPENAI_API_KEY'] = 'test-secret';
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Origin: ORIGIN,
+      Cookie: cookie,
+      'X-CSRF-Token': csrfToken,
+    };
+
+    const configured = await app.request(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          titleGeneration: { schemaVersion: 1, providerId, modelId },
+        }),
+      }),
+    );
+    expect(configured.status).toBe(200);
+
+    const disableProvider = await app.request(
+      new Request(`http://localhost/api/admin/providers/${providerId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'disabled' }),
+      }),
+    );
+    expect(disableProvider.status).toBe(409);
+    expect(((await disableProvider.json()) as { message: string }).message).toContain(
+      'conversation title generation',
+    );
+
+    const disableModel = await app.request(
+      new Request(`http://localhost/api/admin/models/${modelId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'disabled' }),
+      }),
+    );
+    expect(disableModel.status).toBe(409);
+    expect(((await disableModel.json()) as { message: string }).message).toContain(
+      'conversation title generation',
+    );
+
+    const deleteModel = await app.request(
+      new Request(`http://localhost/api/admin/models/${modelId}`, {
+        method: 'DELETE',
+        headers,
+      }),
+    );
+    expect(deleteModel.status).toBe(409);
+
+    const deleteProvider = await app.request(
+      new Request(`http://localhost/api/admin/providers/${providerId}`, {
+        method: 'DELETE',
+        headers,
+      }),
+    );
+    expect(deleteProvider.status).toBe(409);
+
+    const still = await getPool().query<{ provider_status: string; model_status: string }>(
+      `SELECT p.status AS provider_status, m.status AS model_status
+         FROM ai_providers p JOIN ai_models m ON m.provider_id = p.id
+        WHERE p.id = $1 AND m.id = $2`,
+      [providerId, modelId],
+    );
+    expect(still.rows[0]).toEqual({ provider_status: 'active', model_status: 'active' });
+
+    const cleared = await app.request(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          titleGeneration: { schemaVersion: 1, providerId: null, modelId: null },
+        }),
+      }),
+    );
+    expect(cleared.status).toBe(200);
+
+    const disableAfterClear = await app.request(
+      new Request(`http://localhost/api/admin/models/${modelId}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'disabled' }),
+      }),
+    );
+    expect(disableAfterClear.status).toBe(200);
+  });
+
   it('creates a model and exposes it on GET /api/models with wire shape', async () => {
     const admin = await seedUser('super_admin', 'admin@corp.example');
     void admin;

@@ -5,6 +5,7 @@ import {
   QuotaTimezoneSchema,
   SecurityConfigSchema,
   SystemPromptSchema,
+  TitleGenerationConfigSchema,
 } from '../domain/settings.ts';
 
 export const UpdatePlatformSettingsBodySchema = z
@@ -14,6 +15,7 @@ export const UpdatePlatformSettingsBodySchema = z
     attachments: AttachmentsConfigSchema.optional(),
     security: SecurityConfigSchema.optional(),
     imageGeneration: ImageGenerationConfigSchema.optional(),
+    titleGeneration: TitleGenerationConfigSchema.optional(),
   })
   .refine(
     (data) =>
@@ -21,7 +23,8 @@ export const UpdatePlatformSettingsBodySchema = z
       data.quotaTimezone !== undefined ||
       data.attachments !== undefined ||
       data.security !== undefined ||
-      data.imageGeneration !== undefined,
+      data.imageGeneration !== undefined ||
+      data.titleGeneration !== undefined,
     { message: 'At least one setting must be provided for update.' },
   );
 

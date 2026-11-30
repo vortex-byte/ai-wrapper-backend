@@ -8,6 +8,9 @@ import { closePool, getPool } from '@/db/index.ts';
 import type { MemoryRateLimiter } from '@/http/infrastructure/memory-rate-limiter.ts';
 import { AppError } from '@/errors.ts';
 import { resetDatabase } from './helpers/reset.ts';
+import { DrizzleJobQueue } from '@/jobs/infrastructure/drizzle-job-queue.ts';
+import { createConversationTitleHandler } from '@/jobs/application/handlers/conversation-title-handler.ts';
+import { createTitleGenerator } from '@/providers/application/title-generator.ts';
 
 const SECRET = 'integration-session-secret-0123456789abcdef';
 const ORIGIN = 'https://app.corp.example';
@@ -203,7 +206,10 @@ describe('Send message — transactional & idempotent (real PostgreSQL)', () => 
   });
 
   it('auto-titles the conversation from the first user message', async () => {
-    const modelId = await seedActiveModel();
+    const modelId = await seedActiveModel('fake');
+    (services.providers.get('fake') as unknown as { scenario: string; chunkDelayMs: number }).scenario =
+      'error_before_output';
+    (services.providers.get('fake') as unknown as { chunkDelayMs: number }).chunkDelayMs = 0;
     await seedUser('title@corp.example');
     const auth = await loginAs('title@corp.example');
     const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
@@ -212,6 +218,32 @@ describe('Send message — transactional & idempotent (real PostgreSQL)', () => 
       key: Bun.randomUUIDv7(),
       text: '  Plan a trip to Kyoto ',
     });
+
+    const enqueued = await getPool().query<{ id: string }>(
+      "SELECT id FROM jobs WHERE type = 'conversation.title_generate' AND dedupe_key = $1",
+      [`conversation-title:${convId}`],
+    );
+    expect(enqueued.rows).toHaveLength(1);
+
+    const titleQueue = new DrizzleJobQueue(services.clock, services.idGen, true);
+    const claimed = await titleQueue.claim('titles');
+    expect(claimed).toHaveLength(1);
+    const titleGenerator = createTitleGenerator({
+      registry: services.registry,
+      adapters: services.providers,
+      clock: services.clock,
+    });
+    const handler = createConversationTitleHandler({
+      conversations: services.conversationRepository,
+      settings: services.settings,
+      registry: services.registry,
+      titleGenerator,
+      clock: services.clock,
+    });
+    const outcome = await handler(
+      claimed[0]?.payload as { conversationId: string; prompt: string; requestId: string },
+    );
+    expect(outcome).toEqual({ source: 'prompt', reason: 'provider-error' });
 
     const { rows } = await getPool().query<{ title: string }>(
       'SELECT title FROM conversations WHERE id = $1',

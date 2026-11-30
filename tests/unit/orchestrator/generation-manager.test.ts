@@ -391,3 +391,132 @@ describe('GenerationManager', () => {
     manager.cancel('gen-capped-1');
   });
 });
+
+describe('GenerationManager failure and finalization', () => {
+  const clock = { now: () => new Date() };
+  let idCounter = 0;
+  const idGen = { uuidv7: () => `id-${++idCounter}` };
+  const config = loadConfig({
+    DATABASE_URL: 'postgresql://aichat:changeme@127.0.0.1:5432/aichat_test',
+    SESSION_SECRET: '01234567890123456789012345678901',
+    NODE_ENV: 'test',
+  });
+
+  const failingRegistry: ProviderRegistry = {
+    register: () => {},
+    get: (key) => (key === 'fake' ? new FakeProvider({ scenario: 'error_before_output' }) : null),
+    has: (key) => key === 'fake',
+    keys: () => ['fake'],
+    dialect: resolveDialect,
+  };
+
+  const failingRecord = (id: string): GenerationRecord => ({
+    ...createDummyRecord(id),
+    status: 'generating',
+    startedAt: new Date(),
+  });
+
+  const conversationRepo = () => ({
+    insertParts: vi.fn(async () => {}),
+    updateMessage: vi.fn(async () => null),
+  });
+
+  const runToTerminal = async (manager: GenerationManager, id: string): Promise<void> => {
+    const run = manager.getRun(id);
+    expect(run).toBeDefined();
+    while (run?.currentStatus !== 'failed' && run?.currentStatus !== 'completed') {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    while (manager.getRun(id) !== undefined) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  it('marks the assistant message failed when there is no finalizer', async () => {
+    const conversations = conversationRepo();
+    const manager = new GenerationManager({
+      providerRegistry: failingRegistry,
+      clock,
+      idGen,
+      config,
+      conversationRepo: conversations as never,
+    });
+
+    manager.enqueue({
+      generation: failingRecord('gen-fail-nofinal'),
+      userMessageId: 'm-user',
+      assistantMessageId: 'm-assistant-fail-nofinal',
+      chatRequest: createDummyRequest(),
+      contextInfo: { truncated: false },
+    });
+
+    await runToTerminal(manager, 'gen-fail-nofinal');
+
+    expect(conversations.insertParts).toHaveBeenCalledTimes(1);
+    expect(conversations.updateMessage).toHaveBeenCalledTimes(1);
+    expect(conversations.updateMessage).toHaveBeenCalledWith(
+      'm-assistant-fail-nofinal',
+      expect.objectContaining({ status: 'failed', finishReason: 'error' }),
+    );
+  });
+
+  it('does not rewrite the message status after the finalizer handled the failure', async () => {
+    const conversations = conversationRepo();
+    const finalize = vi.fn(async () => true);
+    const manager = new GenerationManager({
+      providerRegistry: failingRegistry,
+      clock,
+      idGen,
+      config,
+      conversationRepo: conversations as never,
+      finalizer: { finalize } as unknown as Finalizer,
+    });
+
+    manager.enqueue({
+      generation: failingRecord('gen-fail-finalized'),
+      userMessageId: 'm-user',
+      assistantMessageId: 'm-assistant-fail-finalized',
+      chatRequest: createDummyRequest(),
+      contextInfo: { truncated: false },
+    });
+
+    await runToTerminal(manager, 'gen-fail-finalized');
+
+    expect(finalize).toHaveBeenCalledTimes(1);
+    expect(finalize).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', generationId: 'gen-fail-finalized' }),
+    );
+    expect(conversations.insertParts).toHaveBeenCalledTimes(1);
+    expect(conversations.updateMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks the message failed when the finalizer throws', async () => {
+    const conversations = conversationRepo();
+    const finalize = vi.fn(async () => {
+      throw new Error('pool exhausted');
+    });
+    const manager = new GenerationManager({
+      providerRegistry: failingRegistry,
+      clock,
+      idGen,
+      config,
+      conversationRepo: conversations as never,
+      finalizer: { finalize } as unknown as Finalizer,
+    });
+
+    manager.enqueue({
+      generation: failingRecord('gen-fail-throws'),
+      userMessageId: 'm-user',
+      assistantMessageId: 'm-assistant-fail-throws',
+      chatRequest: createDummyRequest(),
+      contextInfo: { truncated: false },
+    });
+
+    await runToTerminal(manager, 'gen-fail-throws');
+
+    expect(conversations.updateMessage).toHaveBeenCalledWith(
+      'm-assistant-fail-throws',
+      expect.objectContaining({ status: 'failed', finishReason: 'error' }),
+    );
+  });
+});

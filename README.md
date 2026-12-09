@@ -221,6 +221,272 @@ Check dependency boundary rules:
 bun run depcruise
 ```
 
+## Deployment
+
+The supported production target is a **single Ubuntu LTS VPS running native `systemd` services with
+PostgreSQL on the same host — no Docker**. The complete operator procedure (host hardening, tuning,
+go-live checklist) lives in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) Part B; the
+steps below are the condensed release path.
+
+### Target Topology
+
+```text
+Internet (HTTPS 443)
+        │
+  Caddy / nginx  ── TLS, HTTP/2, SSE pass-through (no buffering, no compression)
+        │
+  127.0.0.1:8080 (ai-chat@blue)      :8081 (ai-chat@green, idle standby)
+        │
+  PostgreSQL 15+ @ 127.0.0.1:5432
+  /var/lib/ai-chat/files  (local disk, disposable — not backed up)
+```
+
+- Run **one active** instance. `ROLE=all` is sufficient on a single small box; split into
+  `ROLE=api` + `ROLE=worker` when background jobs should not compete with streaming.
+- PostgreSQL binds to loopback only and is never exposed publicly.
+- Redis is optional and never required for sign-in or correctness.
+- The file volume is temporary by design: after a restore, missing blobs are marked `missing`. Back
+  up the database, not the blobs.
+
+### Directory & Service Layout
+
+| Path | Purpose |
+| --- | --- |
+| `/srv/ai-chat/releases/<timestamp>` | Immutable release snapshots |
+| `/srv/ai-chat/current` | Symlink to the active release |
+| `/etc/ai-chat/ai-chat.env` | Runtime environment (`root:root`, `0600`) |
+| `/etc/ai-chat/migrate.env` | Migrator credentials, deploy-time only (`0600`) |
+| `/var/lib/ai-chat/files` | `STORAGE_LOCAL_ROOT` |
+| `/var/log/ai-chat` | Rotating JSON logs |
+| `/var/backups/ai-chat` | Database dumps |
+
+```bash
+sudo useradd --system --home /srv/ai-chat --shell /usr/sbin/nologin aichat
+sudo mkdir -p /srv/ai-chat/releases /etc/ai-chat /var/lib/ai-chat/files /var/log/ai-chat /var/backups/ai-chat
+sudo chown -R aichat:aichat /srv/ai-chat /var/lib/ai-chat /var/log/ai-chat
+sudo chmod 750 /etc/ai-chat
+```
+
+### 1. Prepare PostgreSQL
+
+Create separate roles so the service cannot run DDL and migrations cannot touch runtime traffic:
+
+```sql
+CREATE ROLE ai_chat_migrator LOGIN PASSWORD '<migrator-password>';  -- owns DDL
+CREATE ROLE ai_chat_app      LOGIN PASSWORD '<app-password>';       -- runs the service
+CREATE DATABASE ai_chat OWNER ai_chat_migrator ENCODING 'UTF8'
+  LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;
+```
+
+```bash
+sudo -u postgres psql -d ai_chat -c 'CREATE EXTENSION IF NOT EXISTS citext;'
+```
+
+Grant `SELECT, INSERT, UPDATE, DELETE` on the mutable tables to `ai_chat_app`, and **only**
+`SELECT, INSERT` on `quota_ledger` and `audit_logs` (append-only is enforced by grants). The exact
+grant list is in [`AGENTS.md`](AGENTS.md) §6.11.
+
+### 2. Write the Environment File
+
+Systemd reads `EnvironmentFile` as root before dropping privileges, so `root:root 0600` is correct.
+At minimum, production overrides are:
+
+```bash
+NODE_ENV=production
+ROLE=all
+HOST=127.0.0.1
+PORT=8080
+DATABASE_URL=postgres://ai_chat_app:<app-password>@127.0.0.1:5432/ai_chat
+SESSION_SECRET=<openssl rand -hex 32>
+ALLOWED_ORIGINS=https://ai.corp.example
+TRUST_PROXY=1
+STORAGE_LOCAL_ROOT=/var/lib/ai-chat/files
+STORAGE_MIN_FREE_MIB=512
+LOG_DIR=/var/log/ai-chat
+LOG_LEVEL=info
+LOG_TO_FILES=true
+LOG_CONTENT=false
+MAX_ACTIVE_GENERATIONS=150
+SHUTDOWN_DRAIN_SECONDS=120
+PASSWORD_MIN_LENGTH=12
+OPENAI_API_KEY=<key>
+ANTHROPIC_API_KEY=<key>
+GEMINI_API_KEY=<key>
+```
+
+`MIGRATION_DATABASE_URL` belongs only in `/etc/ai-chat/migrate.env`:
+
+```bash
+MIGRATION_DATABASE_URL=postgres://ai_chat_migrator:<migrator-password>@127.0.0.1:5432/ai_chat
+```
+
+`ALLOWED_ORIGINS` must list the exact SPA origin (never `*`) with `credentials: true`; `TRUST_PROXY=1`
+behind a single reverse proxy so client IPs and rate limits are correct.
+
+### 3. Build a Release
+
+```bash
+RELEASE=/srv/ai-chat/releases/$(date -u +%Y%m%dT%H%M%S)
+sudo -u aichat mkdir -p "$RELEASE"
+git archive --format=tar.gz <tag> | sudo -u aichat tar -xz -C "$RELEASE"
+sudo -u aichat sh -c "cd '$RELEASE' && bun install --frozen-lockfile --production"
+# optional single-file bundle:
+sudo -u aichat sh -c "cd '$RELEASE' && bun run build"
+```
+
+### 4. Migrate Before Switching Traffic
+
+Migrations are forward-only and must never run on application boot. Run them once as the migrator
+role under the advisory lock:
+
+```bash
+# the env file is root-owned, so root reads it and passes the values through
+sudo -u aichat env $(grep -v '^#' /etc/ai-chat/migrate.env | xargs) \
+  sh -c 'cd /srv/ai-chat/current && bun run db:migrate'
+```
+
+`bun run db:migrate:check` is a read-only probe used by `ExecStartPre`; it never writes.
+
+### 5. Install the systemd Unit
+
+`/etc/systemd/system/ai-chat@.service` (`%i` = `blue` or `green`):
+
+```ini
+[Unit]
+Description=AI Wrapper API (%i)
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=exec
+User=aichat
+Group=aichat
+WorkingDirectory=/srv/ai-chat/current
+EnvironmentFile=/etc/ai-chat/ai-chat.env
+Environment=PORT=8080
+ExecStartPre=/usr/local/bin/bun run db:migrate:check
+ExecStart=/usr/local/bin/bun run start
+Restart=always
+RestartSec=3
+TimeoutStopSec=150
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ai-chat/files
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ai-chat@blue
+```
+
+`TimeoutStopSec` must exceed `SHUTDOWN_DRAIN_SECONDS` so in-flight streams finish before `SIGKILL`.
+The green instance overrides the port with a drop-in
+(`/etc/systemd/system/ai-chat@green.service.d/port.conf` → `Environment=PORT=8081`).
+
+### 6. Reverse Proxy & TLS
+
+TLS is mandatory because the session cookie uses the `__Host-` prefix (`Secure`, `Path=/`, no
+`Domain`). The SSE route must be streamed without buffering or compression.
+
+Caddy:
+
+```caddyfile
+ai.corp.example {
+    @not_sse not path /api/generations/*/stream
+    encode @not_sse zstd gzip
+    request_body {
+        max_size 35MB
+    }
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+        transport http {
+            read_timeout 330s
+            write_timeout 0
+        }
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+}
+```
+
+For nginx, set `client_max_body_size 35m`, `proxy_buffering off`, `proxy_read_timeout 330s`, and
+keep `text/event-stream` out of `gzip_types`. If the SPA proxies the API, its stream route handler
+must pass the upstream body through untouched and set `X-Accel-Buffering: no`.
+
+### 7. Verify the Deployment
+
+```bash
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS https://ai.corp.example/readyz
+bun run cli smoke-live --provider <provider_key>
+```
+
+`/readyz` validates database connectivity and migration status. A live smoke test confirms the
+provider key resolution and streaming path end to end.
+
+### 8. Zero-Downtime Deploy & Rollback
+
+```bash
+# 1) new release already installed, then point the symlink at it
+sudo -u aichat ln -sfn "$RELEASE" /srv/ai-chat/current
+# 2) migrate (pre-deploy, migrator role)
+# 3) start the idle instance on :8081 and wait for readiness
+sudo systemctl restart ai-chat@green
+curl -fsS http://127.0.0.1:8081/readyz
+# 4) flip the proxy upstream to :8081, reload it
+# 5) drain and stop the old instance
+sudo systemctl stop ai-chat@blue
+```
+
+Alternate blue/green on every release. Rollback is the reverse: repoint `current` at the previous
+release (or flip the proxy back) and restart. Because migrations are backward-compatible, N-1 code
+runs on the N schema. A short-restart deploy (`systemctl restart ai-chat@blue`) is acceptable for the
+MVP: existing streams drain via `SIGTERM` while new connections wait ~1 s.
+
+### 9. Backups & Retention
+
+```bash
+# /etc/cron.d/ai-chat-backup
+0 2 * * *  postgres  pg_dump -Fc -d ai_chat -f /var/backups/ai-chat/ai_chat-$(date +\%F).dump
+30 2 * * * postgres  find /var/backups/ai-chat -name 'ai_chat-*.dump' -mtime +14 -delete
+```
+
+Ship dumps offsite — same-host backups do not survive a lost VPS. For an RPO under 5 minutes enable
+WAL archiving / PITR. The restore drill is documented in
+[`docs/runbooks/database-pitr-restore.md`](docs/runbooks/database-pitr-restore.md).
+
+### Per-Release Checklist
+
+- [ ] CI green: typecheck, lint, dependency boundaries, unit + integration tests.
+- [ ] Database backup completed **before** migrating.
+- [ ] Migration applied once as the migrator role; N-1 compatibility confirmed.
+- [ ] New release installed with `--frozen-lockfile --production`; `current` repointed.
+- [ ] `/readyz` healthy on the new instance and the proxy still unbuffered for SSE.
+- [ ] Live smoke generation succeeds; previous release retained for one-step rollback.
+- [ ] Errors and latency watched for 15 minutes.
+
+### Operations
+
+Incident procedures live in [`docs/runbooks/`](docs/runbooks/README.md): PITR restore, provider
+secret rotation, provider outage, disk full, quota reconciliation mismatch, and log operations.
+Logs are JSON lines under `/var/log/ai-chat`; correlate a request with the `X-Request-Id` response
+header. Never paste log lines containing emails, IPs, or provider payloads into a ticket.
+
 ## API Overview
 
 The HTTP API is mounted under the unversioned `/api` prefix. Health inspection routes `/healthz` and `/readyz` are served from the root.

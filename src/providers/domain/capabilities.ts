@@ -10,11 +10,13 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export interface ReasoningCapability {
   readonly availableEfforts: readonly ReasoningEffort[];
   readonly defaultEffort: ReasoningEffort;
+  readonly thinkingReserveTokens?: number;
 }
 
 export interface PartialReasoningCapability {
   readonly availableEfforts?: readonly ReasoningEffort[];
   readonly defaultEffort?: ReasoningEffort;
+  readonly thinkingReserveTokens?: number;
 }
 
 export interface DocumentCapabilities {

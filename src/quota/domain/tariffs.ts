@@ -7,6 +7,7 @@ export interface ToolTariff {
 
 export const TOOL_TOKEN_TARIFF: Readonly<Record<string, ToolTariff>> = {
   image_generation: { tokens: 3_500, reason: 'External image generation (diffusion)' },
+  container: { tokens: 4_096, reason: 'Container code execution and file generation' },
   web_search: { tokens: 500, reason: 'Web search grounding' },
   web_fetch: { tokens: 200, reason: 'Web fetch grounding' },
 };

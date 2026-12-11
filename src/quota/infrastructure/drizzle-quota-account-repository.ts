@@ -10,6 +10,7 @@ import type {
   QuotaAccountRow,
   QuotaReservationRow,
   ReserveAtomicResult,
+  SettlementBalance,
 } from '../ports/quota-account-repository.ts';
 
 const NULL_SCOPE_SENTINEL = '00000000-0000-0000-0000-000000000000';
@@ -268,24 +269,38 @@ export class DrizzleQuotaAccountRepository implements QuotaAccountRepository {
     reservedTokensToRemove: number,
     usedTokensToAdd: number,
     tx: TransactionContext,
-  ): Promise<QuotaAccountRow | null> {
-    const result = await tx.client.query<AccountRowShape>(
+  ): Promise<SettlementBalance | null> {
+    const result = await tx.client.query<AccountRowShape & { written_off: string | number }>(
       `
-      UPDATE quota_accounts
-         SET reserved_tokens = GREATEST(0, reserved_tokens - $2),
-             used_tokens = used_tokens + $3,
-             updated_at = now()
-       WHERE id = $1
-      RETURNING id, user_id AS "userId", scope_type AS "scopeType", scope_id AS "scopeId",
-                period_start AS "periodStart", period_end AS "periodEnd",
-                base_limit_tokens AS "baseLimitTokens", adjustment_tokens AS "adjustmentTokens",
-                used_tokens AS "usedTokens", reserved_tokens AS "reservedTokens",
-                limits, updated_at AS "updatedAt"
+      WITH target AS (
+        SELECT id, used_tokens,
+               base_limit_tokens + adjustment_tokens AS limit_tokens,
+               GREATEST(0, LEAST($3, base_limit_tokens + adjustment_tokens - used_tokens))
+                 AS charge
+          FROM quota_accounts
+         WHERE id = $1
+         FOR UPDATE
+      ), upd AS (
+        UPDATE quota_accounts q
+           SET reserved_tokens = GREATEST(0, q.reserved_tokens - $2),
+               used_tokens     = t.used_tokens + t.charge,
+               updated_at      = now()
+          FROM target t
+         WHERE q.id = t.id
+        RETURNING q.id, q.user_id AS "userId", q.scope_type AS "scopeType",
+                  q.scope_id AS "scopeId", q.period_start AS "periodStart",
+                  q.period_end AS "periodEnd", q.base_limit_tokens AS "baseLimitTokens",
+                  q.adjustment_tokens AS "adjustmentTokens", q.used_tokens AS "usedTokens",
+                  q.reserved_tokens AS "reservedTokens", q.limits, q.updated_at AS "updatedAt",
+                  ($3 - t.charge) AS written_off
+      )
+      SELECT * FROM upd
       `,
       [accountId, reservedTokensToRemove, usedTokensToAdd],
     );
     const row = result.rows[0];
-    return row ? toAccount(row) : null;
+    if (!row) return null;
+    return { account: toAccount(row), writtenOffTokens: toNumber(row.written_off) };
   }
 
   async finalizeReservation(
@@ -421,7 +436,7 @@ export class DrizzleQuotaAccountRepository implements QuotaAccountRepository {
 
     const ledgerRes = await db.execute<{ ledger_used: string; ledger_adjust: string }>(sql`
       SELECT
-        COALESCE(sum(CASE WHEN entry_type IN ('reserve','settle','release','expire_release')
+        COALESCE(sum(CASE WHEN entry_type IN ('reserve','settle','release','expire_release','write_off')
                           THEN tokens_delta ELSE 0 END), 0) AS ledger_used,
         COALESCE(sum(CASE WHEN entry_type IN ('adjust', 'grant') THEN tokens_delta ELSE 0 END), 0) AS ledger_adjust
       FROM quota_ledger

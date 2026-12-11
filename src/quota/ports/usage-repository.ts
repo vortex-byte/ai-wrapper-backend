@@ -13,6 +13,7 @@ export interface UsageEventInput {
   readonly cachedInputTokens: number | null;
   readonly reasoningTokens: number | null;
   readonly quotaTokens: number;
+  readonly writeOffTokens: number;
   readonly overshootTokens: number;
   readonly usageSource: 'provider' | 'estimated';
   readonly estCostMicros: number | null;
@@ -38,6 +39,7 @@ export interface UsageAggregateRow {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly quotaTokens: number;
+  readonly writeOffTokens: number;
   readonly estCostMicros: number | null;
 }
 

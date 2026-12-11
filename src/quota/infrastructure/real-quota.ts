@@ -100,6 +100,9 @@ export class RealQuota implements QuotaPort {
     );
 
     const limitTokens = account.baseLimitTokens + account.adjustmentTokens;
+    const toolReserveTokens =
+      (ctx.imageGeneration === true ? (toolTariff('image_generation')?.tokens ?? 0) : 0) +
+      (ctx.containerGeneration === true ? (toolTariff('container')?.tokens ?? 0) : 0);
     const decision = computeReservation({
       estimatedInputTokens: ctx.estimatedInputTokens,
       hasMediaParts: ctx.hasMediaParts,
@@ -111,9 +114,9 @@ export class RealQuota implements QuotaPort {
       reservedTokens: account.reservedTokens,
       maxOutputTokensPerRequest: policy.maxOutputTokensPerRequest,
       marginOverride: ctx.marginOverride,
-      // Image generation is billed outside the token stream, so it must be reserved up front.
-      ...(ctx.imageGeneration === true
-        ? { toolTokens: toolTariff('image_generation')?.tokens ?? 0 }
+      ...(toolReserveTokens > 0 ? { toolTokens: toolReserveTokens } : {}),
+      ...(ctx.continuationAllowanceTokens !== undefined
+        ? { continuationAllowanceTokens: ctx.continuationAllowanceTokens }
         : {}),
     });
 
@@ -206,18 +209,19 @@ export class RealQuota implements QuotaPort {
     const quotaWeight = await this.quotaWeightForGeneration(settlement.generationId, tx);
     const actualQuotaTokens = toQuotaTokens(actualRaw, quotaWeight);
 
-    const account = await this.accounts.applySettlement(
+    const balance = await this.accounts.applySettlement(
       reservation.accountId,
       reservation.reservedTokens,
       actualQuotaTokens,
       tx,
     );
-    if (account === null) {
+    if (balance === null) {
       throw new AppError(
         'internal_error',
         `quota account ${reservation.accountId} vanished during settlement of ${settlement.generationId}`,
       );
     }
+    const account = balance.account;
 
     const usedAfter = account.usedTokens;
     const reservedAfter = account.reservedTokens;
@@ -260,6 +264,7 @@ export class RealQuota implements QuotaPort {
           cachedInputTokens: usage.cachedInputTokens ?? null,
           reasoningTokens: usage.reasoningTokens ?? null,
           quotaTokens: actualQuotaTokens,
+          writeOffTokens: balance.writtenOffTokens,
           overshootTokens: overshoot,
           usageSource: usage.source,
           estCostMicros: estCost,
@@ -276,7 +281,7 @@ export class RealQuota implements QuotaPort {
     await this.accounts.finalizeReservation(
       settlement.generationId,
       isRelease ? 'released' : 'settled',
-      isRelease ? null : actualQuotaTokens,
+      isRelease ? null : actualQuotaTokens - balance.writtenOffTokens,
       this.clock.now(),
       tx,
     );
@@ -294,6 +299,29 @@ export class RealQuota implements QuotaPort {
       },
       tx,
     );
+
+    if (!isRelease && balance.writtenOffTokens > 0) {
+      getLogger().warn(
+        {
+          generationId: settlement.generationId,
+          accountId: reservation.accountId,
+          writtenOffTokens: balance.writtenOffTokens,
+        },
+        'quota settlement clamped at the period limit',
+      );
+      await this.accounts.appendLedger(
+        {
+          userId: reservation.userId,
+          accountId: reservation.accountId,
+          generationId: settlement.generationId,
+          entryType: 'write_off',
+          tokensDelta: -balance.writtenOffTokens,
+          usedAfter,
+          reservedAfter,
+        },
+        tx,
+      );
+    }
   }
 
   async remainingTokens(userId: string): Promise<number | null> {

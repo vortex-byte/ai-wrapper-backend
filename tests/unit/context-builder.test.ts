@@ -837,6 +837,22 @@ describe('Context Builder', () => {
     expect(result.truncation.truncated).toBe(true);
     expect(result.truncation.reason).toBe('context_window');
   });
+
+  it('does not subtract system and new-message tokens from the history budget twice', () => {
+    const result = buildContext({
+      requestId: 'req-budget',
+      generationId: 'gen-budget',
+      model: mockModel,
+      provider: mockProvider,
+      newParts: [{ type: 'text', text: 'p'.repeat(20_000) }],
+      history: [userItem(1, 'earlier question'), assistantTextItem(2, 'earlier answer')],
+      userIdHash: 'hash-1',
+    });
+
+    expect(result.truncation.droppedMessageCount).toBe(0);
+    expect(result.request.messages).toHaveLength(3);
+    expect(result.estimatedTokens).toBeGreaterThan(5_000);
+  });
 });
 
 function historyMessage(seq: number, role: 'user' | 'assistant') {

@@ -208,12 +208,20 @@ export class Finalizer {
 
       const hasCompletedImage =
         messageWithParts?.parts.some(
+          (part) => part.type === 'image' && (part.status === 'complete' || part.fileId !== null),
+        ) ?? false;
+      const hasGeneratedFile =
+        messageWithParts?.parts.some(
           (part) =>
-            (part.type === 'image' || part.type === 'generated_file') &&
+            part.type === 'generated_file' &&
             (part.status === 'complete' || part.fileId !== null),
         ) ?? false;
-      const imageTariffTokens = hasCompletedImage
-        ? (toolTariff('image_generation')?.tokens ?? 0)
+      const imageTariffTokens =
+        hasCompletedImage && !hasGeneratedFile
+          ? (toolTariff('image_generation')?.tokens ?? 0)
+          : 0;
+      const containerTariffTokens = hasGeneratedFile
+        ? (toolTariff('container')?.tokens ?? 0)
         : 0;
 
       const durationMs =
@@ -227,7 +235,7 @@ export class Finalizer {
           generationId: generationRecord.id,
           outcome: shouldSettle ? 'settled' : 'released',
           actualTokens: shouldSettle
-            ? usage.inputTokens + usage.outputTokens + imageTariffTokens
+            ? usage.inputTokens + usage.outputTokens + imageTariffTokens + containerTariffTokens
             : 0,
           usage: {
             inputTokens: usage.inputTokens,

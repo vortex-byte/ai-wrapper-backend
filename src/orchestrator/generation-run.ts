@@ -8,6 +8,9 @@ import { RingBuffer } from './ring-buffer.ts';
 import { Subscriber } from './subscriber.ts';
 import { TextCoalescer } from './text-coalescer.ts';
 import { heartbeatFrame, type SSEFrame, type GenerationCompletedPayload } from './events.ts';
+import { MAX_CONTINUATIONS } from '@/generations/domain/output-intent.ts';
+
+const MIN_CONTINUATION_TOKENS = 256;
 
 export interface GenerationRunConfig {
   readonly detachTimeoutSeconds: number;
@@ -203,6 +206,10 @@ export class GenerationRun {
   private providerAccepted = false;
   private providerRequestId: string | null = null;
   private capturedUsage?: TokenUsage | undefined;
+  private aggregatedUsage?: TokenUsage | undefined;
+  private continuationDepth = 0;
+  private sawToolEvent = false;
+  private textPartDone = false;
   /** Wall-clock start of the provider call and the first text delta, for the TTFT histogram. */
   private runStartedAt: Date | null = null;
   private firstTextAt: Date | null = null;
@@ -371,45 +378,98 @@ export class GenerationRun {
     let terminalReason = 'stop';
     let terminalError: { code: string; message: string; retryable: boolean } | undefined;
 
-    const iterable = this.adapter.execute(this.chatRequest, { signal, deadline });
-    const iterator = iterable[Symbol.asyncIterator]();
+    const runCall = async (request: NormalizedChatRequest): Promise<void> => {
+      const iterable = this.adapter.execute(request, { signal, deadline });
+      const iterator = iterable[Symbol.asyncIterator]();
+      try {
+        while (true) {
+          const res = await nextWithAbort(iterator, signal);
+          if (res.aborted) {
+            break;
+          }
+          if (res.done) {
+            break;
+          }
+
+          const event = res.value;
+          if (!event) continue;
+
+          await this.handlePALEvent(event);
+          if (event.type === 'finished' || event.type === 'error') {
+            if (event.type === 'finished') {
+              terminalReason = event.reason;
+            } else {
+              terminalReason = 'error';
+              terminalError = {
+                code: event.error.category,
+                message: event.error.safeMessage,
+                retryable: event.error.retryable,
+                ...(event.error.internalMessage !== undefined && event.error.internalMessage !== ''
+                  ? { detail: event.error.internalMessage }
+                  : {}),
+                ...(event.error.providerStatus !== undefined
+                  ? { httpStatus: event.error.providerStatus }
+                  : {}),
+                ...(event.error.providerCode !== undefined
+                  ? { providerCode: event.error.providerCode }
+                  : {}),
+              };
+            }
+            break;
+          }
+        }
+      } finally {
+        // Release the provider's socket promptly. Bounded: a generator suspended inside an
+        // `await` ignores `return()` until it resumes, and that must not delay the terminal state.
+        try {
+          const closed = await Promise.race([
+            Promise.resolve(iterator.return?.(undefined)).then(
+              () => true,
+              () => true,
+            ),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 250)),
+          ]);
+          void closed;
+        } catch {
+          // Best-effort cleanup; a throwing return() must not mask the terminal outcome.
+        }
+
+        this.textCoalescer.flush();
+      }
+    };
 
     try {
-      while (true) {
-        const res = await nextWithAbort(iterator, signal);
-        if (res.aborted) {
-          break;
-        }
-        if (res.done) {
-          break;
-        }
+      await runCall(this.chatRequest);
 
-        const event = res.value;
-        if (!event) continue;
+      let continuations = 0;
+      while (
+        terminalError === undefined &&
+        terminalReason === 'length' &&
+        !signal.aborted &&
+        continuations < MAX_CONTINUATIONS &&
+        this.canContinue()
+      ) {
+        const remaining = this.remainingOutputTokens();
+        if (remaining < MIN_CONTINUATION_TOKENS) break;
+        continuations++;
+        this.continuationDepth = continuations;
+        this.emitFrame('progress', { stage: 'continuing' });
+        await runCall(this.continuationRequest(remaining));
+      }
 
-        await this.handlePALEvent(event);
-        if (event.type === 'finished' || event.type === 'error') {
-          if (event.type === 'finished') {
-            terminalReason = event.reason;
-          } else {
-            terminalReason = 'error';
-            terminalError = {
-              code: event.error.category,
-              message: event.error.safeMessage,
-              retryable: event.error.retryable,
-              ...(event.error.internalMessage !== undefined && event.error.internalMessage !== ''
-                ? { detail: event.error.internalMessage }
-                : {}),
-              ...(event.error.providerStatus !== undefined
-                ? { httpStatus: event.error.providerStatus }
-                : {}),
-              ...(event.error.providerCode !== undefined
-                ? { providerCode: event.error.providerCode }
-                : {}),
-            };
-          }
-          break;
+      if (
+        !signal.aborted &&
+        terminalError === undefined &&
+        (this.textPartDone || this.accumulatedText.length > 0) &&
+        this.currentPartId !== null
+      ) {
+        if (this.hooks?.onPartDone !== undefined) {
+          await this.hooks.onPartDone(this.currentPartId, this.accumulatedText);
         }
+        this.emitFrame('part.completed', {
+          partId: this.currentPartId,
+          status: 'complete',
+        });
       }
     } catch (err) {
       terminalReason = 'error';
@@ -430,24 +490,63 @@ export class GenerationRun {
       };
     } finally {
       clearTimeout(timeoutTimer);
-      // Release the provider's socket promptly. Bounded: a generator suspended inside an
-      // `await` ignores `return()` until it resumes, and that must not delay the terminal state.
-      try {
-        const closed = await Promise.race([
-          Promise.resolve(iterator.return?.(undefined)).then(
-            () => true,
-            () => true,
-          ),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 250)),
-        ]);
-        void closed;
-      } catch {
-        // Best-effort cleanup; a throwing return() must not mask the terminal outcome.
-      }
-
       this.textCoalescer.flush();
       await this.finalizeRun(terminalReason, terminalError);
     }
+  }
+
+  private canContinue(): boolean {
+    return (
+      this.accumulatedText.length > 0 &&
+      this.currentPartId !== null &&
+      this.chatRequest.container === undefined &&
+      this.openFilePartIds.length === 0 &&
+      !this.sawToolEvent
+    );
+  }
+
+  private remainingOutputTokens(): number {
+    const used = this.aggregatedUsage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4);
+    return Math.max(0, this.chatRequest.maxOutputTokens - used);
+  }
+
+  private continuationRequest(remainingTokens: number): NormalizedChatRequest {
+    return {
+      ...this.chatRequest,
+      messages: [
+        ...this.chatRequest.messages,
+        { role: 'assistant', parts: [{ type: 'text', text: this.accumulatedText }] },
+        {
+          role: 'user',
+          parts: [
+            {
+              type: 'text',
+              text: 'Continue exactly where you left off. Do not repeat any text.',
+            },
+          ],
+        },
+      ],
+      maxOutputTokens: remainingTokens,
+    };
+  }
+
+  private accumulateUsage(usage: TokenUsage): void {
+    const prior = this.aggregatedUsage;
+    if (prior === undefined) {
+      this.aggregatedUsage = { ...usage };
+      return;
+    }
+    this.aggregatedUsage = {
+      inputTokens: prior.inputTokens + usage.inputTokens,
+      outputTokens: prior.outputTokens + usage.outputTokens,
+      ...(prior.cachedInputTokens !== undefined || usage.cachedInputTokens !== undefined
+        ? { cachedInputTokens: (prior.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0) }
+        : {}),
+      ...(prior.reasoningTokens !== undefined || usage.reasoningTokens !== undefined
+        ? { reasoningTokens: (prior.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0) }
+        : {}),
+      source: prior.source === 'provider' && usage.source === 'provider' ? 'provider' : 'estimated',
+    };
   }
 
   private async handlePALEvent(event: GenerationEvent): Promise<void> {
@@ -463,6 +562,7 @@ export class GenerationRun {
 
       case 'part_started':
         if (event.partType === 'text') {
+          if (this.continuationDepth > 0) break;
           this.currentPartId = this.idGen.uuidv7();
           const position = this.nextPartPosition++;
           if (this.hooks?.onPartStarted !== undefined) {
@@ -517,6 +617,7 @@ export class GenerationRun {
         throw new Error('Adapter emitted unsupported artifact_chunk');
 
       case 'tool_started': {
+        this.sawToolEvent = true;
         const command = commandFromToolInput(event.input);
         this.emitFrame('tool.started', {
           partId: this.currentPartId ?? '',
@@ -579,13 +680,7 @@ export class GenerationRun {
           break;
         }
         if (this.currentPartId !== null) {
-          if (this.hooks?.onPartDone !== undefined) {
-            await this.hooks.onPartDone(this.currentPartId, this.accumulatedText);
-          }
-          this.emitFrame('part.completed', {
-            partId: this.currentPartId,
-            status: 'complete',
-          });
+          this.textPartDone = true;
         }
         break;
 
@@ -598,6 +693,7 @@ export class GenerationRun {
 
       case 'usage':
         this.capturedUsage = event.usage;
+        this.accumulateUsage(event.usage);
         this.emitFrame('usage.updated', {
           inputTokens: event.usage.inputTokens,
           outputTokens: event.usage.outputTokens,
@@ -766,13 +862,13 @@ export class GenerationRun {
       });
     } else {
       this.status = 'completed';
+      const usage = this.aggregatedUsage ?? this.capturedUsage;
       const completedPayload: GenerationCompletedPayload = {
         finishReason: (finishReason as GenerationCompletedPayload['finishReason']) || 'stop',
         usage: {
-          input: this.capturedUsage?.inputTokens ?? 0,
-          output: this.capturedUsage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4),
-          quotaTokens:
-            this.capturedUsage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4),
+          input: usage?.inputTokens ?? 0,
+          output: usage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4),
+          quotaTokens: usage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4),
         },
         remainingQuota: null,
       };
@@ -787,7 +883,7 @@ export class GenerationRun {
           finishReason,
           error,
           accumulatedText: this.accumulatedText,
-          usage: this.capturedUsage,
+          usage: this.aggregatedUsage ?? this.capturedUsage,
           providerAccepted: this.providerAccepted,
           ...(cancelReason !== undefined ? { cancelReason } : {}),
           ...(this.currentPartId !== null ? { fallbackPartId: this.currentPartId } : {}),

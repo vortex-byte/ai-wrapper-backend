@@ -12,6 +12,8 @@ import { imageToolSupported } from '@/providers/index.ts';
 import type { MessagePart, MessageWithParts } from '@/conversations/domain/conversation.ts';
 import { estimateMediaTokens, estimateTextTokens } from '@/estimation.ts';
 import { AppError } from '@/errors.ts';
+import { DEFAULT_OUTPUT_FLOOR } from '@/generations/domain/output-intent.ts';
+import { resolveOutputCeiling, resolveOutputHistory } from './output-budget.ts';
 
 /** Builds normalized chat request from history, truncating oldest turns when exceeding budget. */
 
@@ -24,6 +26,8 @@ export interface ContextBuilderInput {
   readonly newParts: readonly NormalizedPart[];
   readonly history: readonly MessageWithParts[];
   readonly maxOutputTokensOverride?: number;
+  /** Minimum output budget reserved before history is trimmed. */
+  readonly minOutputTokens?: number;
   readonly userIdHash: string;
   /** Client opted into image output for this turn. */
   readonly imageGeneration?: boolean;
@@ -60,24 +64,9 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
   const capabilities: ModelCapabilities = model.capabilities;
   const imageById = new Map((input.images ?? []).map((file) => [file.fileId, file]));
 
-  const maxOutputTokens = input.maxOutputTokensOverride ?? model.defaultMaxOutputTokens;
+  const desiredCeiling = input.maxOutputTokensOverride ?? model.defaultMaxOutputTokens;
   const safetyMargin = Math.max(1000, Math.floor(capabilities.contextWindow * 0.03));
-  const modelInputBudget = capabilities.contextWindow - maxOutputTokens - safetyMargin;
-
-  if (modelInputBudget <= 0) {
-    throw new AppError(
-      'context_too_large',
-      'Context window too small for requested output and safety margin.',
-    );
-  }
-
-  // Sliding-window fallback: when the user cannot afford the full transcript, history is trimmed
-  // to the affordable size instead of failing the request outright.
-  const quotaInputBudget =
-    input.userRemainingQuota === undefined || input.userRemainingQuota === null
-      ? Number.POSITIVE_INFINITY
-      : Math.max(0, input.userRemainingQuota - maxOutputTokens);
-  const historyBudget = Math.min(modelInputBudget, quotaInputBudget);
+  const floor = input.minOutputTokens ?? Math.min(desiredCeiling, DEFAULT_OUTPUT_FLOOR);
 
   const modelAddendum =
     typeof model.config['systemAddendum'] === 'string' &&
@@ -110,11 +99,28 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
     }
   }
 
+  const budget = resolveOutputHistory({
+    contextWindow: capabilities.contextWindow,
+    desiredCeiling,
+    floor,
+    systemTokens,
+    newUserTokens,
+    safetyMargin,
+    userRemainingQuota: input.userRemainingQuota ?? null,
+  });
+  if (budget === null) {
+    throw new AppError(
+      'context_too_large',
+      'Context window too small for requested output and safety margin.',
+    );
+  }
+  const { historyBudget, modelInputBudget, quotaInputBudget } = budget;
+
   if (systemTokens + newUserTokens > modelInputBudget) {
     throw new AppError('context_too_large', 'Prompt and new message exceed model context window.');
   }
 
-  let budgetRemaining = historyBudget - systemTokens - newUserTokens;
+  let budgetRemaining = historyBudget;
   const compactionEnabled = capabilities.compaction !== undefined;
 
   const selectedHistory: NormalizedMessage[] = [];
@@ -281,7 +287,15 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
     ...selectedHistory,
     { role: 'user', parts: newParts },
   ];
-  const estimatedTokens = historyBudget - budgetRemaining;
+  const estimatedTokens = systemTokens + newUserTokens + (historyBudget - budgetRemaining);
+
+  const maxOutputTokens = resolveOutputCeiling({
+    contextWindow: capabilities.contextWindow,
+    desiredCeiling,
+    floor,
+    estimatedInputTokens: estimatedTokens,
+    safetyMargin,
+  });
 
   const request: NormalizedChatRequest = {
     requestId: input.requestId,

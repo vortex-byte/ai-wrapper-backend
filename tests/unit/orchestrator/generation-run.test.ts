@@ -362,4 +362,75 @@ describe('GenerationRun', () => {
       vi.useRealTimers();
     }
   });
+
+  it('continues a text-only run that stopped at the output limit', async () => {
+    const clock = { now: () => new Date() };
+    let uuidCount = 0;
+    const idGen = { uuidv7: () => `part-${++uuidCount}` };
+    const calls: NormalizedChatRequest[] = [];
+    const adapter = {
+      execute: async function* (req: NormalizedChatRequest) {
+        calls.push(req);
+        if (calls.length === 1) {
+          yield { type: 'started' as const };
+          yield { type: 'part_started' as const, index: 0, partType: 'text' as const };
+          yield { type: 'text_delta' as const, index: 0, text: 'Partial' };
+          yield {
+            type: 'usage' as const,
+            usage: { inputTokens: 10, outputTokens: 100, source: 'provider' as const },
+            final: true,
+          };
+          yield { type: 'finished' as const, reason: 'length' as const };
+          return;
+        }
+        yield { type: 'text_delta' as const, index: 0, text: ' done' };
+        yield {
+          type: 'usage' as const,
+          usage: { inputTokens: 10, outputTokens: 50, source: 'provider' as const },
+          final: true,
+        };
+        yield { type: 'finished' as const, reason: 'stop' as const };
+      },
+      translateError: () => ({
+        category: 'internal_error',
+        safeMessage: 'failed',
+        retryable: false,
+      }),
+    } as unknown as FakeProvider;
+
+    let finalized: unknown = null;
+    const run = new GenerationRun({
+      generation: createDummyRecord(),
+      userMessageId: 'm-user',
+      assistantMessageId: 'm-assistant',
+      chatRequest: createDummyRequest(),
+      adapter,
+      contextInfo: { truncated: false },
+      clock,
+      idGen,
+      config: { detachTimeoutSeconds: 60 },
+      hooks: {
+        onFinalize: async (payload) => {
+          finalized = payload;
+        },
+      },
+    });
+
+    await run.start();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.maxOutputTokens).toBe(2_048 - 100);
+    expect(run.currentStatus).toBe('completed');
+    expect(run.totalAccumulatedText).toBe('Partial done');
+    expect(
+      run.ringBuffer.getAll().filter((frame) => frame.event === 'part.started'),
+    ).toHaveLength(1);
+    expect(
+      run.ringBuffer.getAll().filter((frame) => frame.event === 'part.completed'),
+    ).toHaveLength(1);
+    expect(finalized).toMatchObject({
+      finishReason: 'stop',
+      usage: { outputTokens: 150 },
+    });
+  });
 });

@@ -34,6 +34,7 @@ const ReasoningCapabilitySchema = z
   .object({
     availableEfforts: z.array(ReasoningEffortSchema).min(1),
     defaultEffort: ReasoningEffortSchema,
+    thinkingReserveTokens: z.number().int().min(1).optional(),
   })
   .strict()
   .refine(effortsAreUnique, {
@@ -49,6 +50,7 @@ const PartialReasoningCapabilitySchema = z
   .object({
     availableEfforts: z.array(ReasoningEffortSchema).min(1).optional(),
     defaultEffort: ReasoningEffortSchema.optional(),
+    thinkingReserveTokens: z.number().int().min(1).optional(),
   })
   .strict()
   .refine(effortsAreUnique, {

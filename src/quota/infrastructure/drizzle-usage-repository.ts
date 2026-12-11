@@ -26,6 +26,7 @@ export class DrizzleUsageRepository implements UsageRepository {
         cachedInputTokens: input.cachedInputTokens,
         reasoningTokens: input.reasoningTokens,
         quotaTokens: input.quotaTokens,
+        writeOffTokens: input.writeOffTokens,
         overshootTokens: input.overshootTokens,
         usageSource: input.usageSource,
         estCostMicros: input.estCostMicros,
@@ -95,6 +96,7 @@ export class DrizzleUsageRepository implements UsageRepository {
         inputTokens: sql<number>`COALESCE(sum(${usageEvents.inputTokens}), 0)::bigint`,
         outputTokens: sql<number>`COALESCE(sum(${usageEvents.outputTokens}), 0)::bigint`,
         quotaTokens: sql<number>`COALESCE(sum(${usageEvents.quotaTokens}), 0)::bigint`,
+        writeOffTokens: sql<number>`COALESCE(sum(${usageEvents.writeOffTokens}), 0)::bigint`,
         estCostMicros: sql<number | null>`COALESCE(sum(${usageEvents.estCostMicros}), 0)::bigint`,
       })
       .from(usageEvents)
@@ -116,6 +118,7 @@ export class DrizzleUsageRepository implements UsageRepository {
       inputTokens: Number(row.inputTokens),
       outputTokens: Number(row.outputTokens),
       quotaTokens: Number(row.quotaTokens),
+      writeOffTokens: Number(row.writeOffTokens),
       estCostMicros: row.estCostMicros === null ? null : Number(row.estCostMicros),
     }));
   }
@@ -136,6 +139,7 @@ export class DrizzleUsageRepository implements UsageRepository {
           COALESCE(sum(${usageEvents.inputTokens}), 0) AS input_tokens,
           COALESCE(sum(${usageEvents.outputTokens}), 0) AS output_tokens,
           COALESCE(sum(${usageEvents.quotaTokens}), 0) AS quota_tokens,
+          COALESCE(sum(${usageEvents.writeOffTokens}), 0) AS write_off_tokens,
           sum(${usageEvents.estCostMicros})::bigint AS est_cost_micros
         FROM ${usageEvents}
         WHERE ${usageEvents.createdAt} >= (${day}::date AT TIME ZONE 'UTC')
@@ -144,9 +148,11 @@ export class DrizzleUsageRepository implements UsageRepository {
       )
       INSERT INTO usage_daily
         (day, user_id, division_id, provider_id, model_id, requests, failed_requests,
-         provider_sourced_requests, input_tokens, output_tokens, quota_tokens, est_cost_micros)
+         provider_sourced_requests, input_tokens, output_tokens, quota_tokens, write_off_tokens,
+         est_cost_micros)
       SELECT day, user_id, division_id, provider_id, model_id, requests, failed_requests,
-             provider_sourced_requests, input_tokens, output_tokens, quota_tokens, est_cost_micros
+             provider_sourced_requests, input_tokens, output_tokens, quota_tokens, write_off_tokens,
+             est_cost_micros
       FROM daily
       ON CONFLICT (day, user_id, model_id) DO UPDATE SET
         division_id    = EXCLUDED.division_id,
@@ -157,6 +163,7 @@ export class DrizzleUsageRepository implements UsageRepository {
         input_tokens   = EXCLUDED.input_tokens,
         output_tokens  = EXCLUDED.output_tokens,
         quota_tokens   = EXCLUDED.quota_tokens,
+        write_off_tokens = EXCLUDED.write_off_tokens,
         est_cost_micros = EXCLUDED.est_cost_micros
       RETURNING 1 AS rolled
     `);

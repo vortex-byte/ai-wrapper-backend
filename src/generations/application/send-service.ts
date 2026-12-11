@@ -41,6 +41,7 @@ import type {
 import { canGenerateImages, conversationCapable, imageToolSupported } from '@/providers/domain/capabilities.ts';
 import { validatePartsForModel } from '@/providers/domain/capability-validation.ts';
 import type { Finalizer } from './finalizer.ts';
+import { MAX_CONTINUATIONS, outputFloor } from '../domain/output-intent.ts';
 
 function assertConversationTarget(capabilities: ModelCapabilities): void {
   if (conversationCapable(capabilities)) return;
@@ -271,6 +272,7 @@ export interface SendService {
 }
 
 const MAX_CONTENT_CHARS = 200_000;
+const MIN_REASONING_OUTPUT_TOKENS = 256;
 
 export function createSendService(deps: SendMessageDeps): SendService {
   /** Finalizes a committed generation that could not be enqueued into the orchestrator. */
@@ -452,11 +454,21 @@ export function createSendService(deps: SendMessageDeps): SendService {
           tx,
         );
         const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
-        const maxOutputTokens = clampMaxOutputTokens(
+        const requestedMaxOutput = clampMaxOutputTokens(
           input.options?.maxOutputTokens,
           model.defaultMaxOutputTokens,
           model.maxOutputTokens,
         );
+        const containerEnabled = isContainerEnabled(runtime.provider, model);
+        const floor = outputFloor({
+          fileOutput: containerEnabled,
+          hasDocument: resolvedAttachmentParts.some((part) => part.type === 'document'),
+          latestText: textParts.map((part) => part.text).join('\n'),
+        });
+        const desiredMaxOutput =
+          input.options?.maxOutputTokens !== undefined
+            ? requestedMaxOutput
+            : Math.min(model.maxOutputTokens, Math.max(requestedMaxOutput, floor));
         const built = buildContext({
           requestId: input.requestId,
           generationId,
@@ -465,7 +477,8 @@ export function createSendService(deps: SendMessageDeps): SendService {
           ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
           newParts,
           history: history.items,
-          maxOutputTokensOverride: maxOutputTokens,
+          maxOutputTokensOverride: desiredMaxOutput,
+          minOutputTokens: Math.min(floor, desiredMaxOutput),
           userIdHash,
           ...(wantsImageOutput ? { imageGeneration: true } : {}),
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -474,6 +487,20 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ? { images: await historyImages(deps, history.items, input.userId) }
             : {}),
         });
+        const maxOutputTokens = built.request.maxOutputTokens;
+        const thinkingReserve = thinkingReserveTokens(model.capabilities, maxOutputTokens);
+        const affordableOutput =
+          remainingQuotaTokens === null
+            ? Number.POSITIVE_INFINITY
+            : Math.max(0, remainingQuotaTokens - built.estimatedTokens);
+        const effectiveReasoningEffort: ReasoningEffort | 'none' | undefined =
+          reasoningEffort !== undefined &&
+          thinkingReserve > 0 &&
+          affordableOutput < thinkingReserve + MIN_REASONING_OUTPUT_TOKENS
+            ? 'none'
+            : reasoningEffort;
+        const continuationPossible =
+          !containerEnabled && !built.request.responseModalities.includes('image');
 
         const seqs = await deps.conversations.allocateSeqPair(conversation.id, tx);
         if (seqs === null) {
@@ -595,6 +622,10 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ...(built.request.responseModalities.includes('image')
               ? { imageGeneration: true }
               : {}),
+            ...(containerEnabled ? { containerGeneration: true } : {}),
+            ...(continuationPossible
+              ? { continuationAllowanceTokens: built.estimatedTokens * MAX_CONTINUATIONS }
+              : {}),
             maxInputTokensForRequest: runtime.model.capabilities.contextWindow,
           },
           tx,
@@ -606,24 +637,24 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ? reservation.effectiveMaxOutputTokens
             : maxOutputTokens;
 
-        const containerConfig =
-          resolveDialect(runtime.provider).containers &&
-          (model.capabilities.documentGeneration ||
-            (model.config['container'] as boolean | undefined) === true)
-            ? {
-                codeExecution: true,
-                skills: (model.config['containerSkills'] as
-                  ('pdf' | 'docx' | 'xlsx' | 'pptx')[] | undefined) ?? [
-                  'pdf',
-                  'docx',
-                  'xlsx',
-                  'pptx',
-                ],
-              }
-            : undefined;
+        const containerConfig = containerEnabled
+          ? {
+              codeExecution: true,
+              skills: (model.config['containerSkills'] as
+                ('pdf' | 'docx' | 'xlsx' | 'pptx')[] | undefined) ?? [
+                'pdf',
+                'docx',
+                'xlsx',
+                'pptx',
+              ],
+            }
+          : undefined;
 
         const chatRequest: NormalizedChatRequest = {
           ...built.request,
+          ...(effectiveReasoningEffort !== undefined
+            ? { reasoningEffort: effectiveReasoningEffort }
+            : {}),
           responseModalities: chatResponseModalities(
             containerConfig !== undefined,
             built.request.responseModalities.includes('image'),
@@ -890,11 +921,24 @@ export function createSendService(deps: SendMessageDeps): SendService {
           tx,
         );
         const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
-        const maxOutputTokens = clampMaxOutputTokens(
+        const requestedMaxOutput = clampMaxOutputTokens(
           input.options?.maxOutputTokens,
           model.defaultMaxOutputTokens,
           model.maxOutputTokens,
         );
+        const containerEnabled = isContainerEnabled(runtime.provider, model);
+        const floor = outputFloor({
+          fileOutput: containerEnabled,
+          hasDocument: userParts.some((part) => part.type === 'document'),
+          latestText: userParts
+            .filter((part) => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n'),
+        });
+        const desiredMaxOutput =
+          input.options?.maxOutputTokens !== undefined
+            ? requestedMaxOutput
+            : Math.min(model.maxOutputTokens, Math.max(requestedMaxOutput, floor));
         const built = buildContext({
           requestId: input.requestId,
           generationId,
@@ -903,7 +947,8 @@ export function createSendService(deps: SendMessageDeps): SendService {
           ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
           newParts: userParts,
           history: history.items,
-          maxOutputTokensOverride: maxOutputTokens,
+          maxOutputTokensOverride: desiredMaxOutput,
+          minOutputTokens: Math.min(floor, desiredMaxOutput),
           userIdHash,
           ...(wantsImageOutput ? { imageGeneration: true } : {}),
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -912,6 +957,20 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ? { images: await historyImages(deps, history.items, input.userId) }
             : {}),
         });
+        const maxOutputTokens = built.request.maxOutputTokens;
+        const thinkingReserve = thinkingReserveTokens(model.capabilities, maxOutputTokens);
+        const affordableOutput =
+          remainingQuotaTokens === null
+            ? Number.POSITIVE_INFINITY
+            : Math.max(0, remainingQuotaTokens - built.estimatedTokens);
+        const effectiveReasoningEffort: ReasoningEffort | 'none' | undefined =
+          reasoningEffort !== undefined &&
+          thinkingReserve > 0 &&
+          affordableOutput < thinkingReserve + MIN_REASONING_OUTPUT_TOKENS
+            ? 'none'
+            : reasoningEffort;
+        const continuationPossible =
+          !containerEnabled && !built.request.responseModalities.includes('image');
 
         const newAssistantSeq = await deps.conversations.allocateSeq(conversation.id, 1, tx);
         if (newAssistantSeq === null) {
@@ -995,6 +1054,10 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ...(built.request.responseModalities.includes('image')
               ? { imageGeneration: true }
               : {}),
+            ...(containerEnabled ? { containerGeneration: true } : {}),
+            ...(continuationPossible
+              ? { continuationAllowanceTokens: built.estimatedTokens * MAX_CONTINUATIONS }
+              : {}),
             maxInputTokensForRequest: runtime.model.capabilities.contextWindow,
           },
           tx,
@@ -1005,24 +1068,24 @@ export function createSendService(deps: SendMessageDeps): SendService {
             ? reservation.effectiveMaxOutputTokens
             : maxOutputTokens;
 
-        const containerConfig =
-          resolveDialect(runtime.provider).containers &&
-          (model.capabilities.documentGeneration ||
-            (model.config['container'] as boolean | undefined) === true)
-            ? {
-                codeExecution: true,
-                skills: (model.config['containerSkills'] as
-                  ('pdf' | 'docx' | 'xlsx' | 'pptx')[] | undefined) ?? [
-                  'pdf',
-                  'docx',
-                  'xlsx',
-                  'pptx',
-                ],
-              }
-            : undefined;
+        const containerConfig = containerEnabled
+          ? {
+              codeExecution: true,
+              skills: (model.config['containerSkills'] as
+                ('pdf' | 'docx' | 'xlsx' | 'pptx')[] | undefined) ?? [
+                'pdf',
+                'docx',
+                'xlsx',
+                'pptx',
+              ],
+            }
+          : undefined;
 
         const chatRequest: NormalizedChatRequest = {
           ...built.request,
+          ...(effectiveReasoningEffort !== undefined
+            ? { reasoningEffort: effectiveReasoningEffort }
+            : {}),
           responseModalities: chatResponseModalities(
             containerConfig !== undefined,
             built.request.responseModalities.includes('image'),
@@ -1212,6 +1275,24 @@ function resolveReasoningEffort(
     );
   }
   return requested;
+}
+
+function thinkingReserveTokens(capabilities: ModelCapabilities, ceiling: number): number {
+  const reasoning = capabilities.reasoning;
+  if (reasoning === undefined) return 0;
+  if (reasoning.thinkingReserveTokens !== undefined) return reasoning.thinkingReserveTokens;
+  return Math.max(2_048, Math.floor(ceiling * 0.25));
+}
+
+function isContainerEnabled(
+  provider: ProviderRuntimeConfig,
+  model: Pick<ModelRecord, 'capabilities' | 'config'>,
+): boolean {
+  return (
+    resolveDialect(provider).containers &&
+    (model.capabilities.documentGeneration ||
+      (model.config['container'] as boolean | undefined) === true)
+  );
 }
 
 function clampMaxOutputTokens(

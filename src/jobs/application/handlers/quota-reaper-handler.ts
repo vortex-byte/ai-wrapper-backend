@@ -43,7 +43,7 @@ export function createQuotaReaperHandler(deps: QuotaReaperHandlerDeps) {
               tx,
             );
             if (locked !== null && locked.status === 'active') {
-              const account = await deps.accounts.applySettlement(
+              const balance = await deps.accounts.applySettlement(
                 locked.accountId,
                 locked.reservedTokens,
                 0,
@@ -63,8 +63,8 @@ export function createQuotaReaperHandler(deps: QuotaReaperHandlerDeps) {
                   generationId: locked.generationId,
                   entryType: 'expire_release',
                   tokensDelta: -locked.reservedTokens,
-                  usedAfter: account?.usedTokens ?? 0,
-                  reservedAfter: account?.reservedTokens ?? 0,
+                  usedAfter: balance?.account.usedTokens ?? 0,
+                  reservedAfter: balance?.account.reservedTokens ?? 0,
                 },
                 tx,
               );

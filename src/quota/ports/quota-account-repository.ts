@@ -38,7 +38,8 @@ export type LedgerEntryType =
   | 'expire_release'
   | 'adjust'
   | 'grant'
-  | 'rebase';
+  | 'rebase'
+  | 'write_off';
 
 export interface LedgerAppendInput {
   readonly userId: string;
@@ -68,6 +69,11 @@ export interface ReserveAtomicResult {
   readonly usedTokens: number;
   readonly reservedTokens: number;
   readonly limitTokens: number;
+}
+
+export interface SettlementBalance {
+  readonly account: QuotaAccountRow;
+  readonly writtenOffTokens: number;
 }
 
 export interface QuotaAccountRepository {
@@ -110,13 +116,13 @@ export interface QuotaAccountRepository {
     tx: TransactionContext,
   ): Promise<QuotaReservationRow | null>;
 
-  /** Unconditional balance update on settlement/release (settle: actual>0; release: actual=0). */
+  /** Clamped balance update on settlement/release (settle: actual>0; release: actual=0). */
   applySettlement(
     accountId: string,
     reservedTokensToRemove: number,
     usedTokensToAdd: number,
     tx: TransactionContext,
-  ): Promise<QuotaAccountRow | null>;
+  ): Promise<SettlementBalance | null>;
 
   /** Marks the reservation settled/released/expired. */
   finalizeReservation(

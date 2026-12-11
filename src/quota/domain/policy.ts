@@ -26,7 +26,7 @@ export interface ResolvedPolicy {
 export const PLATFORM_DEFAULT_POLICY: ResolvedPolicy = {
   monthlyTokens: 500_000,
   maxInputTokensPerRequest: 190_000,
-  maxOutputTokensPerRequest: 16_000,
+  maxOutputTokensPerRequest: 32_768,
   maxConcurrentGenerations: 2,
   allowedModelIds: null,
 };

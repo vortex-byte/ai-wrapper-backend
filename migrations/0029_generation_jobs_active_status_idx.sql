@@ -1,4 +1,4 @@
--- 0027 — admission control: partial index over live generations
+-- 0029 — admission control: partial index over live generations
 --
 -- Every send/retry takes a global `count(*)` of live generations before committing
 -- (`countActiveNodeWide`). The existing indexes are (conversation_id) and (user_id) partials plus

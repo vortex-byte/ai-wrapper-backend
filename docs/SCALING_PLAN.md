@@ -77,7 +77,7 @@ performance effect is enabled by the config profile in §4.1.
 | **0.3** | **Batch ring-buffer eviction.** Replaced per-frame `Array.shift()` with a single `splice` per eviction burst. | `orchestrator/ring-buffer.ts` | Removes an O(n) copy per frame once a long answer fills the buffer | Low |
 | **0.4** | **Request body ceiling.** `Bun.serve({ maxRequestBodySize })` from `MAX_REQUEST_BODY_BYTES` (default 40 MiB, above the 30 MiB attachment cap). | `server.ts`, `config/env.ts` | Bounds memory per upload request; a client cannot buffer the process to death | Low |
 | **0.5** | **Reporting pool isolation.** Reporting/admin reads get their own connection pool; the hot path keeps its own. Optional `DB_STATEMENT_TIMEOUT_MS` on the hot pool. | `db/pool.ts`, `db/client.ts`, `reporting/infrastructure/drizzle-reporting-repository.ts`, `config/env.ts` | A dashboard/CSV export can no longer starve a stream's checkpoint of a connection | Low |
-| **0.6** | **Admission index.** Partial index on live generations for the global active count taken on every POST. | `migrations/0027_generation_jobs_active_status_idx.sql` | Turns the per-POST `count(*)` into an index-only scan | Low |
+| **0.6** | **Admission index.** Partial index on live generations for the global active count taken on every POST. | `migrations/0029_generation_jobs_active_status_idx.sql` | Turns the per-POST `count(*)` into an index-only scan | Low |
 | **0.7** | **Async extraction (opt-in).** Uploads can persist immediately and hand PDF/DOCX/XLSX/CSV text extraction to a worker job; the attachment stays `processing` until the job completes. Off by default. | `attachments/application/attachment-service.ts`, `attachments/ports/extraction-queue.ts`, `jobs/application/handlers/attachment-extract-handler.ts`, `services.ts`, `config/env.ts` | Removes CPU-heavy extraction from the process that serves SSE | Medium — default off; falls back inline if enqueueing fails |
 
 **Not changed in code (config/ops only):**
@@ -199,7 +199,7 @@ The run lives in process memory (D-2/A-4). Two ways to keep that and still scale
 
 ## 8. Rollout and rollback
 
-1. Migrate (`0027`) — additive index, safe while serving.
+1. Migrate (`0029`) — additive index, safe while serving.
 2. Deploy with defaults first; confirm no behaviour change (checkpoint policy defaults are
    identical, async extraction off).
 3. Apply the §4.2 profile; watch the §2 signals for 24 h.

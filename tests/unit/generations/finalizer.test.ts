@@ -752,3 +752,167 @@ describe('Finalizer — non-text part reconciliation', () => {
     expect(updatesCompleted.get('comp-1')).toBeUndefined();
   });
 });
+
+describe('Finalizer — abnormal stop notices', () => {
+  const clock = { now: () => new Date('2026-10-12T12:00:00Z') };
+
+  async function finalizeUpdate(
+    input: {
+      readonly status: 'completed' | 'cancelled' | 'failed';
+      readonly finishReason: string;
+      readonly text: string;
+      readonly error?: { code: string; message: string; retryable: boolean };
+      readonly parts?: readonly MessagePart[];
+      readonly continuation?: boolean;
+    },
+  ): Promise<Record<string, unknown> | undefined> {
+    const updates: Record<string, unknown>[] = [];
+    const parts =
+      input.parts ??
+      (input.text.length > 0
+        ? [
+            {
+              id: 'text-1',
+              messageId: 'm-assistant',
+              position: 0,
+              type: 'text' as const,
+              status: 'streaming' as const,
+              textContent: input.text,
+              data: {},
+              fileId: null,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ]
+        : []);
+
+    const finalizer = new Finalizer({
+      generations: {
+        transitionToTerminal: async () => true,
+        findById: async (id: string) => createDummyRecord(id),
+      } as Partial<GenerationRepository> as GenerationRepository,
+      conversations: {
+        updateMessage: async (_id, value) => {
+          updates.push(value as Record<string, unknown>);
+        },
+        findMessageForUser: async () => ({
+          message: {
+            id: 'm-assistant',
+            conversationId: 'c-1',
+            seq: 2,
+            role: 'assistant',
+            status: 'streaming',
+            finishReason: null,
+            supersededBy: null,
+            metadata: {},
+            createdAt: new Date(),
+            completedAt: null,
+          },
+          parts: [...parts],
+        }),
+        updatePart: async () => {},
+      } as Partial<ConversationRepository> as ConversationRepository,
+      quota: { settleOrRelease: async () => {} } as Partial<QuotaPort> as QuotaPort,
+      errorEvents: { record: async () => {} } as ErrorEventWriter,
+      clock,
+    });
+
+    await finalizer.finalize({
+      generationId: 'gen-1',
+      status: input.status,
+      finishReason: input.finishReason,
+      accumulatedText: input.text,
+      ...(input.continuation === true ? { continuation: true } : {}),
+      ...(input.error !== undefined ? { error: input.error } : {}),
+    });
+
+    return updates[0];
+  }
+
+  async function finalizeAndRead(input: {
+    readonly status: 'completed' | 'cancelled' | 'failed';
+    readonly finishReason: string;
+    readonly text: string;
+    readonly error?: { code: string; message: string; retryable: boolean };
+    readonly parts?: readonly MessagePart[];
+    readonly continuation?: boolean;
+  }): Promise<Record<string, unknown> | undefined> {
+    const update = await finalizeUpdate(input);
+    return update?.['metadata'] as Record<string, unknown> | undefined;
+  }
+
+  it('records a filtered answer as an error notice', async () => {
+    const metadata = await finalizeAndRead({
+      status: 'completed',
+      finishReason: 'content_filter',
+      text: 'partial',
+    });
+    expect(metadata?.['error']).toMatchObject({
+      code: 'content_filtered',
+      retryable: false,
+    });
+  });
+
+  it('records the failure code and message for a failed generation', async () => {
+    const metadata = await finalizeAndRead({
+      status: 'failed',
+      finishReason: 'error',
+      text: 'partial',
+      error: { code: 'provider_unavailable', message: 'Provider down', retryable: true },
+    });
+    expect(metadata?.['error']).toMatchObject({
+      code: 'provider_unavailable',
+      message: 'Provider down',
+      retryable: true,
+    });
+  });
+
+  it('records an empty completion as an error notice', async () => {
+    const metadata = await finalizeAndRead({
+      status: 'completed',
+      finishReason: 'stop',
+      text: '',
+    });
+    expect(metadata?.['error']).toMatchObject({ code: 'empty_response' });
+  });
+
+  it('records a paused-turn overflow as an error notice', async () => {
+    const metadata = await finalizeAndRead({
+      status: 'completed',
+      finishReason: 'pause_turn_exceeded',
+      text: 'partial',
+    });
+    expect(metadata?.['error']).toMatchObject({ code: 'stopped_early' });
+  });
+
+  it('keeps normal completions and user cancels silent', async () => {
+    const completed = await finalizeAndRead({
+      status: 'completed',
+      finishReason: 'stop',
+      text: 'complete answer',
+    });
+    expect(completed?.['error']).toBeNull();
+
+    const cancelled = await finalizeAndRead({
+      status: 'cancelled',
+      finishReason: 'user_cancel',
+      text: 'partial',
+    });
+    expect(cancelled?.['error']).toBeNull();
+  });
+
+  it('keeps a failed continuation continuable', async () => {
+    const update = await finalizeUpdate({
+      status: 'failed',
+      finishReason: 'error',
+      text: 'partial',
+      continuation: true,
+      error: { code: 'provider_unavailable', message: 'Provider down', retryable: true },
+    });
+    expect(update?.['status']).toBe('incomplete');
+    expect(update?.['finishReason']).toBe('length');
+    expect((update?.['metadata'] as Record<string, unknown> | undefined)?.['error']).toMatchObject({
+      code: 'provider_unavailable',
+    });
+  });
+});

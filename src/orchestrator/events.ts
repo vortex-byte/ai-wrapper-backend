@@ -3,6 +3,7 @@
 export type SSEEventType =
   | 'generation.state'
   | 'message.created'
+  | 'snapshot'
   | 'context.truncated'
   | 'context.compacted'
   | 'part.started'

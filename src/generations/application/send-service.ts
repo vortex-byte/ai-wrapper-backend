@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Clock, IdGenerator } from '@/clock/index.ts';
 import type { Config } from '@/config/index.ts';
 import { AppError, isUniqueViolationOf } from '@/errors.ts';
+import { estimateTextTokens } from '@/estimation.ts';
 import { withTransaction } from '@/db/tx.ts';
 import { buildContext } from '@/context-builder/context-builder.ts';
 import type { ConversationRepository } from '@/conversations/ports/conversation-repository.ts';
@@ -9,7 +10,7 @@ import type { Message, MessagePart, MessageWithParts } from '@/conversations/dom
 import { applyConversationTitle } from './conversation-title.ts';
 import type { ModelRegistry, ResolvedModel } from '@/providers/ports/model-registry.ts';
 import { resolveDialect } from '@/providers/domain/dialect.ts';
-import type { NormalizedPart, ResolvedFile } from '@/providers/domain/pal.ts';
+import type { NormalizedMessage, NormalizedPart, ResolvedFile } from '@/providers/domain/pal.ts';
 import type {
   ModelRuntimeConfig,
   ProviderRuntimeConfig,
@@ -43,8 +44,9 @@ import { canGenerateImages, conversationCapable, imageToolSupported } from '@/pr
 import { validatePartsForModel } from '@/providers/domain/capability-validation.ts';
 import type { Finalizer } from './finalizer.ts';
 import { toWireMessage, type WireMessage } from './wire-message.ts';
-import { MAX_CONTINUATIONS, outputFloor } from '../domain/output-intent.ts';
+import { outputFloor } from '../domain/output-intent.ts';
 import {
+  parseSkillRefs,
   renderSkillPrompt,
   skillRefs,
   type SkillRecord,
@@ -260,6 +262,14 @@ export interface RetryMessageInput {
   readonly options?: GenerationOptions | undefined;
 }
 
+export interface ContinueMessageInput {
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly assistantMessageId: string;
+  readonly idempotencyKey: string;
+  readonly requestId: string;
+}
+
 export interface SendOutcome {
   readonly replayed: boolean;
   readonly payload: SendMessagePayload;
@@ -268,10 +278,13 @@ export interface SendOutcome {
 export interface SendService {
   send(input: SendMessageInput): Promise<SendOutcome>;
   retry(input: RetryMessageInput): Promise<SendOutcome>;
+  continue(input: ContinueMessageInput): Promise<SendOutcome>;
 }
 
 const MAX_CONTENT_CHARS = 200_000;
 const MIN_REASONING_OUTPUT_TOKENS = 256;
+const MAX_CONTINUES_PER_MESSAGE = 3;
+const CONTINUE_PROMPT = 'Continue exactly where you left off. Do not repeat any text.';
 
 async function resolveSkills(
   deps: SendMessageDeps,
@@ -513,8 +526,6 @@ export function createSendService(deps: SendMessageDeps): SendService {
           affordableOutput < thinkingReserve + MIN_REASONING_OUTPUT_TOKENS
             ? 'none'
             : reasoningEffort;
-        const continuationPossible =
-          !containerEnabled && !built.request.responseModalities.includes('image');
 
         const seqs = await deps.conversations.allocateSeqPair(conversation.id, tx);
         if (seqs === null) {
@@ -637,9 +648,6 @@ export function createSendService(deps: SendMessageDeps): SendService {
               ? { imageGeneration: true }
               : {}),
             ...(containerEnabled ? { containerGeneration: true } : {}),
-            ...(continuationPossible
-              ? { continuationAllowanceTokens: built.estimatedTokens * MAX_CONTINUATIONS }
-              : {}),
             maxInputTokensForRequest: runtime.model.capabilities.contextWindow,
           },
           tx,
@@ -987,8 +995,6 @@ export function createSendService(deps: SendMessageDeps): SendService {
           affordableOutput < thinkingReserve + MIN_REASONING_OUTPUT_TOKENS
             ? 'none'
             : reasoningEffort;
-        const continuationPossible =
-          !containerEnabled && !built.request.responseModalities.includes('image');
 
         const newAssistantSeq = await deps.conversations.allocateSeq(conversation.id, 1, tx);
         if (newAssistantSeq === null) {
@@ -1073,9 +1079,6 @@ export function createSendService(deps: SendMessageDeps): SendService {
               ? { imageGeneration: true }
               : {}),
             ...(containerEnabled ? { containerGeneration: true } : {}),
-            ...(continuationPossible
-              ? { continuationAllowanceTokens: built.estimatedTokens * MAX_CONTINUATIONS }
-              : {}),
             maxInputTokensForRequest: runtime.model.capabilities.contextWindow,
           },
           tx,
@@ -1154,6 +1157,403 @@ export function createSendService(deps: SendMessageDeps): SendService {
         const payload: SendMessagePayload = {
           userMessage: toWireMessage(userMsgWithParts.message, userMsgWithParts.parts),
           assistantMessage: toWireMessage(newAssistantMessage, [], generationId),
+          generation: {
+            id: generation.id,
+            status: generation.status,
+            streamUrl: `/api/generations/${generation.id}/stream`,
+          },
+          quota:
+            reservation.accountId === null
+              ? null
+              : {
+                  reservedTokens: reservation.reservedTokens,
+                  remainingTokens: reservation.remainingTokens,
+                },
+        };
+
+        await deps.generations.storeIdempotentResponse(
+          {
+            userId: input.userId,
+            key: input.idempotencyKey,
+            responseStatus: 202,
+            responseBody: payload,
+          },
+          tx,
+        );
+
+        return { replayed: false, payload };
+      });
+
+      const pendingEnqueue: EnqueueGenerationInput | null = enqueuePayload;
+      if (!outcome.replayed && deps.orchestrator !== undefined && pendingEnqueue !== null) {
+        const pendingGenerationId = outcome.payload.generation.id;
+        try {
+          deps.orchestrator.enqueue(pendingEnqueue);
+        } catch (error) {
+          await recoverUnenqueuedGeneration(pendingGenerationId);
+          throw error;
+        }
+      }
+
+      return outcome;
+    },
+
+    async continue(input) {
+      const conversation = await deps.conversations.findByIdForUser(
+        input.conversationId,
+        input.userId,
+      );
+      if (conversation === null) {
+        throw new AppError('not_found', 'Conversation not found.');
+      }
+
+      const resolved = await deps.registry.getRuntimeConfig(conversation.modelId);
+      if (
+        resolved === null ||
+        resolved.provider.status !== 'active' ||
+        resolved.model.status !== 'active'
+      ) {
+        throw new AppError('model_unavailable', 'This model is not available.');
+      }
+
+      const model = resolved.model;
+      const provider = resolved.provider;
+      const runtime = resolved.runtime;
+      assertServerExecution(provider.adapter);
+
+      if (deps.orchestrator?.isDraining) {
+        throw new AppError('service_busy', 'Server is shutting down.', {
+          details: { retryAfterSeconds: 5 },
+        });
+      }
+      const active = await deps.generations.countActiveNodeWide();
+      if (active >= deps.config.MAX_ACTIVE_GENERATIONS) {
+        throw new AppError('service_busy', undefined, {
+          details: { retryAfterSeconds: 5 },
+        });
+      }
+
+      const generationId = deps.idGen.uuidv7();
+      const userIdHash = createHash('sha256').update(input.userId).digest('hex').slice(0, 32);
+      const remainingQuotaTokens = await remainingRawInputTokens(
+        input.userId,
+        runtime.model.quotaWeight,
+      );
+      let enqueuePayload: EnqueueGenerationInput | null = null;
+
+      const outcome = await withTransaction(async (tx) => {
+        const requestHash = createHash('sha256')
+          .update(
+            JSON.stringify({
+              conversationId: conversation.id,
+              assistantMessageId: input.assistantMessageId,
+            }),
+          )
+          .digest('hex');
+        const claim = await deps.generations.claimIdempotencyKey(
+          {
+            userId: input.userId,
+            key: input.idempotencyKey,
+            endpoint: 'POST /api/conversations/:id/messages/:mid/continue',
+            requestHash,
+            expiresAt: new Date(deps.clock.now().getTime() + 24 * 60 * 60 * 1000),
+          },
+          tx,
+        );
+        if (!claim.claimed) {
+          if (claim.stored.requestHash !== requestHash) {
+            throw new AppError(
+              'idempotency_key_reuse',
+              'This idempotency key was used with a different request.',
+            );
+          }
+          if (claim.stored.responseStatus === 0 || !claim.stored.responseBody) {
+            throw new AppError(
+              'conflict',
+              'A generation with this idempotency key is currently in progress.',
+            );
+          }
+          return { replayed: true, payload: claim.stored.responseBody as SendMessagePayload };
+        }
+
+        const assistant = await deps.conversations.findMessageForUser(
+          input.assistantMessageId,
+          input.userId,
+          tx,
+        );
+        if (
+          assistant === null ||
+          assistant.message.conversationId !== conversation.id ||
+          assistant.message.role !== 'assistant'
+        ) {
+          throw new AppError('not_found', 'Assistant message not found.');
+        }
+        if (assistant.message.status === 'streaming') {
+          throw new AppError('conflict', 'This assistant message is still generating.');
+        }
+        if (assistant.message.finishReason !== 'length') {
+          throw new AppError('invalid_request', 'This answer was not truncated.');
+        }
+        if (assistant.parts.length === 0 || assistant.parts.some((part) => part.type !== 'text')) {
+          throw new AppError('invalid_request', 'Only text answers can be continued.');
+        }
+
+        const partialText = assistant.parts.map((part) => part.textContent ?? '').join('');
+        if (partialText.trim().length === 0) {
+          throw new AppError('invalid_request', 'There is no text to continue.');
+        }
+        const lastPart = assistant.parts[assistant.parts.length - 1];
+        if (lastPart === undefined) {
+          throw new AppError('invalid_request', 'There is no text to continue.');
+        }
+
+        const newest = await deps.conversations.listMessagesWithParts(
+          { conversationId: conversation.id, limit: 1, before: null },
+          tx,
+        );
+        if (newest.items[0]?.message.id !== assistant.message.id) {
+          throw new AppError('conflict', 'Only the latest assistant message can be continued.');
+        }
+
+        const parent = await deps.generations.findLatestByAssistantMessageId(
+          assistant.message.id,
+          tx,
+        );
+        if (parent === null || parent.status === 'pending' || parent.status === 'generating') {
+          throw new AppError('conflict', 'The previous generation is not finished.');
+        }
+        if (parent.contextInfo['truncated'] === true) {
+          throw new AppError('context_too_large', 'The conversation is too large to continue.');
+        }
+
+        const generations = await deps.generations.countByAssistantMessageId(
+          assistant.message.id,
+          tx,
+        );
+        if (generations - 1 >= MAX_CONTINUES_PER_MESSAGE) {
+          throw new AppError('conflict', 'This answer was continued too many times.');
+        }
+
+        const before = await deps.conversations.listMessagesWithParts(
+          {
+            conversationId: conversation.id,
+            limit: 200,
+            before: { seq: assistant.message.seq },
+          },
+          tx,
+        );
+        const preceding = before.items[before.items.length - 1];
+        if (preceding === undefined || preceding.message.role !== 'user') {
+          throw new AppError('not_found', 'User message not found.');
+        }
+        const historyItems = before.items.slice(0, -1);
+        const precedingFileIds = preceding.parts
+          .map((part) => part.fileId)
+          .filter((id): id is string => typeof id === 'string');
+        let promptMedia: NormalizedPart[] = [];
+        if (precedingFileIds.length > 0) {
+          if (deps.attachments === undefined) {
+            throw new AppError(
+              'unsupported_for_model',
+              'This answer cannot be continued with its attachments.',
+            );
+          }
+          const resolved = await deps.attachments.resolveParts(
+            precedingFileIds,
+            input.userId,
+            { conversationId: conversation.id },
+          );
+          promptMedia = toPalParts(resolved.parts);
+        }
+        const promptParts: NormalizedPart[] = [
+          ...preceding.parts
+            .filter((part) => part.type === 'text')
+            .map((part) => ({ type: 'text' as const, text: part.textContent ?? '' })),
+          ...promptMedia,
+        ];
+
+        const partialTokens = estimateTextTokens(partialText) + 8;
+        const continuePromptTokens = estimateTextTokens(CONTINUE_PROMPT) + 8;
+
+        const skillRefs = parseSkillRefs(parent.options['skills']);
+        const skills =
+          skillRefs.length > 0 && deps.skills !== undefined
+            ? await deps.skills.resolveSnapshot(skillRefs)
+            : [];
+        const skillPrompt = renderSkillPrompt(skills);
+        const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
+        const storedEffort = parent.options['reasoningEffort'];
+        const reasoning = runtime.model.capabilities.reasoning;
+        const reasoningEffort: ReasoningEffort | undefined =
+          reasoning !== undefined &&
+          typeof storedEffort === 'string' &&
+          reasoning.availableEfforts.includes(storedEffort as ReasoningEffort)
+            ? (storedEffort as ReasoningEffort)
+            : reasoning?.defaultEffort;
+
+        const built = buildContext({
+          requestId: input.requestId,
+          generationId,
+          model: runtime.model,
+          provider: runtime.provider,
+          ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+          ...(skillPrompt !== undefined ? { skillPrompt } : {}),
+          newParts: [{ type: 'text', text: CONTINUE_PROMPT }],
+          history: historyItems,
+          maxOutputTokensOverride: parent.maxOutputTokens,
+          minOutputTokens: Math.min(4096, parent.maxOutputTokens),
+          userIdHash,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          userRemainingQuota: remainingQuotaTokens,
+          ...(runtime.model.capabilities.vision === true
+            ? { images: await historyImages(deps, historyItems, input.userId) }
+            : {}),
+        });
+        if (built.truncation.truncated) {
+          throw new AppError('context_too_large', 'The conversation is too large to continue.');
+        }
+
+        const promptTokens = promptParts.reduce(
+          (sum, part) =>
+            part.type === 'text' ? sum + estimateTextTokens(part.text) + 8 : sum,
+          0,
+        );
+        const estInputTokens =
+          parent.estInputTokens !== null
+            ? parent.estInputTokens + partialTokens + continuePromptTokens
+            : built.estimatedTokens + promptTokens + partialTokens;
+        const safetyMargin = Math.max(
+          1000,
+          Math.floor(runtime.model.capabilities.contextWindow * 0.03),
+        );
+        if (
+          estInputTokens + parent.maxOutputTokens + safetyMargin >
+          runtime.model.capabilities.contextWindow
+        ) {
+          throw new AppError(
+            'context_too_large',
+            'There is no room left in the context window to continue this answer.',
+          );
+        }
+
+        const messages: NormalizedMessage[] = [...built.request.messages];
+        messages.splice(
+          messages.length - 1,
+          0,
+          { role: 'user', parts: promptParts },
+          {
+            role: 'assistant',
+            parts: [{ type: 'text', text: partialText }],
+          },
+        );
+
+        const generation = await deps.generations.insert(
+          {
+            id: generationId,
+            requestId: input.requestId,
+            userId: input.userId,
+            conversationId: conversation.id,
+            assistantMessageId: assistant.message.id,
+            modelId: model.id,
+            providerId: provider.id,
+            estInputTokens,
+            maxOutputTokens: parent.maxOutputTokens,
+            modelLock: { modelId: model.id, providerId: provider.id, configVersion: null },
+            options: {
+              ...parent.options,
+              continuationOf: parent.id,
+              ...(skillRefs.length > 0 ? { skills: skillRefs } : {}),
+            },
+            contextInfo: {
+              truncated: built.truncation.truncated,
+              droppedMessageCount: built.truncation.droppedMessageCount,
+              compactedMessageCount: built.truncation.compactedMessageCount,
+              ...(built.truncation.reason !== 'none' ? { reason: built.truncation.reason } : {}),
+            },
+          },
+          tx,
+        ).catch((error: unknown) => {
+          if (isUniqueViolationOf(error, 'one_active_generation_per_conversation')) {
+            throw new AppError(
+              'generation_in_progress',
+              'A generation is already running for this conversation.',
+            );
+          }
+          throw error;
+        });
+
+        const reservation = await deps.quota.reserve(
+          {
+            userId: input.userId,
+            generationId,
+            providerId: provider.id,
+            modelId: model.id,
+            estimatedInputTokens: estInputTokens,
+            requestedMaxOutputTokens: parent.maxOutputTokens,
+            modelMaxOutputTokens: model.maxOutputTokens,
+            quotaWeight: runtime.model.quotaWeight,
+            hasMediaParts: promptParts.some((part) => part.type !== 'text'),
+            maxInputTokensForRequest: runtime.model.capabilities.contextWindow,
+          },
+          tx,
+        );
+        const effectiveMaxOutput =
+          reservation.effectiveMaxOutputTokens !== null &&
+          reservation.effectiveMaxOutputTokens < parent.maxOutputTokens
+            ? reservation.effectiveMaxOutputTokens
+            : parent.maxOutputTokens;
+
+        const chatRequest: NormalizedChatRequest = {
+          ...built.request,
+          messages,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          ...(effectiveMaxOutput !== parent.maxOutputTokens
+            ? { maxOutputTokens: effectiveMaxOutput }
+            : {}),
+        };
+        if (effectiveMaxOutput !== parent.maxOutputTokens) {
+          await deps.generations.updateMaxOutputTokens(generation.id, effectiveMaxOutput, tx);
+        }
+
+        await deps.conversations.updateMessage(
+          assistant.message.id,
+          { status: 'streaming', completedAt: null },
+          tx,
+        );
+
+        const modelTimeoutMs =
+          typeof model.config['timeoutMs'] === 'number' && model.config['timeoutMs'] > 0
+            ? (model.config['timeoutMs'] as number)
+            : undefined;
+
+        enqueuePayload = {
+          generation,
+          userMessageId: preceding.message.id,
+          assistantMessageId: assistant.message.id,
+          chatRequest,
+          contextInfo: {
+            truncated: built.truncation.truncated,
+            droppedMessageCount: built.truncation.droppedMessageCount,
+            compactedMessageCount: built.truncation.compactedMessageCount,
+            ...(built.truncation.reason !== 'none' ? { reason: built.truncation.reason } : {}),
+          },
+          resume: {
+            textPartId: lastPart.id,
+            text: partialText,
+            nextPosition: Math.max(...assistant.parts.map((part) => part.position)) + 1,
+            seq: assistant.message.seq,
+            position: lastPart.position,
+          },
+          ...(modelTimeoutMs !== undefined ? { timeoutMs: modelTimeoutMs } : {}),
+        };
+
+        const payload: SendMessagePayload = {
+          userMessage: toWireMessage(preceding.message, preceding.parts),
+          assistantMessage: toWireMessage(
+            { ...assistant.message, status: 'streaming' },
+            assistant.parts,
+            generationId,
+          ),
           generation: {
             id: generation.id,
             status: generation.status,

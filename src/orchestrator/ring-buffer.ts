@@ -81,6 +81,11 @@ export class RingBuffer {
     return this.frames[this.frames.length - 1]?.id ?? null;
   }
 
+  get hasEvicted(): boolean {
+    const first = this.firstSeq;
+    return first === null ? this.nextSeq > 1 : first > 1;
+  }
+
   getAll(): readonly SSEFrame[] {
     return [...this.frames];
   }

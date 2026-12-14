@@ -31,6 +31,7 @@ export interface FinalizeInput {
     | undefined;
   readonly accumulatedText: string;
   readonly usage?: TokenUsage | undefined;
+  readonly continuation?: boolean | undefined;
   /** Whether the upstream provider accepted the request (stream connection established / started event). */
   readonly providerAccepted?: boolean | undefined;
   /** Stored cancel reason: user_cancel, detached, or shutdown. */
@@ -116,7 +117,31 @@ export class Finalizer {
 
       const mapping = mapOutcome(outcome, { hasContent: resolvedText.length > 0 });
       finishReason = mapping.finishReason;
+      if (
+        input.continuation === true &&
+        input.status !== 'completed' &&
+        resolvedText.length > 0
+      ) {
+        finishReason = 'length';
+      }
       const { messageStatus, streamingPartStatus: partStatus } = mapping;
+
+      const errorNotice = messageError({
+        kind: outcome.kind,
+        finishReason: input.finishReason,
+        text: resolvedText,
+        hasArtifacts:
+          messageWithParts?.parts.some(
+            (part) => part.type !== 'text' && part.type !== 'compaction',
+          ) ?? false,
+        ...(input.error !== undefined ? { error: input.error } : {}),
+      });
+
+      const persistedMetadata: Record<string, unknown> = {
+        ...(messageWithParts?.message.metadata ?? {}),
+      };
+      delete persistedMetadata['generationId'];
+      persistedMetadata['error'] = errorNotice;
 
       await this.conversations.updateMessage(
         generationRecord.assistantMessageId,
@@ -124,6 +149,7 @@ export class Finalizer {
           status: messageStatus,
           finishReason,
           completedAt: now,
+          ...(messageWithParts !== null ? { metadata: persistedMetadata } : {}),
         },
         tx,
       );
@@ -378,4 +404,69 @@ function failureCategory(reason: string): GenerationFailureCategory {
     default:
       return 'internal_error';
   }
+}
+
+interface MessageErrorNotice {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
+interface MessageErrorInput {
+  readonly kind: GenerationOutcome['kind'];
+  readonly finishReason: string;
+  readonly text: string;
+  readonly hasArtifacts: boolean;
+  readonly error?:
+    | {
+        readonly code: string;
+        readonly message: string;
+        readonly retryable: boolean;
+      }
+    | undefined;
+}
+
+function messageError(input: MessageErrorInput): MessageErrorNotice | null {
+  if (input.kind === 'cancelled') return null;
+
+  if (input.kind === 'failed' || input.kind === 'interrupted') {
+    if (input.error !== undefined) {
+      return {
+        code: input.error.code,
+        message: input.error.message,
+        retryable: input.error.retryable,
+      };
+    }
+    return {
+      code: 'generation_interrupted',
+      message: 'Generasi terputus sebelum selesai.',
+      retryable: true,
+    };
+  }
+
+  if (input.finishReason === 'content_filter') {
+    return {
+      code: 'content_filtered',
+      message: 'Jawaban dihentikan oleh filter konten.',
+      retryable: false,
+    };
+  }
+
+  if (input.finishReason === 'pause_turn_exceeded') {
+    return {
+      code: 'stopped_early',
+      message: 'Generasi berhenti sebelum selesai.',
+      retryable: true,
+    };
+  }
+
+  if (input.text.length === 0 && !input.hasArtifacts) {
+    return {
+      code: 'empty_response',
+      message: 'Model tidak menghasilkan jawaban.',
+      retryable: true,
+    };
+  }
+
+  return null;
 }

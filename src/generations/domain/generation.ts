@@ -110,7 +110,13 @@ export function canTransition(from: GenerationStatus, to: GenerationStatus): boo
 }
 
 export function completedFromFinishReason(
-  reason: 'stop' | 'length' | 'content_filter' | 'tool_use' | 'other',
+  reason:
+    | 'stop'
+    | 'length'
+    | 'content_filter'
+    | 'tool_use'
+    | 'pause_turn_exceeded'
+    | 'other',
 ): CompletedFinishReason {
   if (reason === 'content_filter') return 'content_filter';
   if (reason === 'length') return 'length';

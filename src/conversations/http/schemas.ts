@@ -137,6 +137,7 @@ export const LocalCompactionBodySchema = z
   .strict();
 
 export const IdempotencyKeySchema = z.uuid();
+export const UuidSchema = z.uuid();
 
 export type CreateConversationBody = z.infer<typeof CreateConversationBodySchema>;
 export type RenameConversationBody = z.infer<typeof RenameConversationBodySchema>;

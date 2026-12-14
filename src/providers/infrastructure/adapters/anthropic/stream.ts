@@ -36,6 +36,9 @@ export function mapFinishReason(reason: string): FinishReason {
       return 'length';
     case 'tool_use':
       return 'tool_use';
+    case 'pause_turn':
+    case 'pause_turn_exceeded':
+      return 'pause_turn_exceeded';
     case 'refusal':
       return 'content_filter';
     default:

@@ -363,40 +363,10 @@ describe('GenerationRun', () => {
     }
   });
 
-  it('continues a text-only run that stopped at the output limit', async () => {
+  it('appends to the existing text part when resumed', async () => {
     const clock = { now: () => new Date() };
-    let uuidCount = 0;
-    const idGen = { uuidv7: () => `part-${++uuidCount}` };
-    const calls: NormalizedChatRequest[] = [];
-    const adapter = {
-      execute: async function* (req: NormalizedChatRequest) {
-        calls.push(req);
-        if (calls.length === 1) {
-          yield { type: 'started' as const };
-          yield { type: 'part_started' as const, index: 0, partType: 'text' as const };
-          yield { type: 'text_delta' as const, index: 0, text: 'Partial' };
-          yield {
-            type: 'usage' as const,
-            usage: { inputTokens: 10, outputTokens: 100, source: 'provider' as const },
-            final: true,
-          };
-          yield { type: 'finished' as const, reason: 'length' as const };
-          return;
-        }
-        yield { type: 'text_delta' as const, index: 0, text: ' done' };
-        yield {
-          type: 'usage' as const,
-          usage: { inputTokens: 10, outputTokens: 50, source: 'provider' as const },
-          final: true,
-        };
-        yield { type: 'finished' as const, reason: 'stop' as const };
-      },
-      translateError: () => ({
-        category: 'internal_error',
-        safeMessage: 'failed',
-        retryable: false,
-      }),
-    } as unknown as FakeProvider;
+    const idGen = { uuidv7: () => 'part-new' };
+    const adapter = new FakeProvider({ chunks: [' continued'] });
 
     let finalized: unknown = null;
     const run = new GenerationRun({
@@ -406,6 +376,13 @@ describe('GenerationRun', () => {
       chatRequest: createDummyRequest(),
       adapter,
       contextInfo: { truncated: false },
+      resume: {
+        textPartId: 'part-existing',
+        text: 'Partial',
+        nextPosition: 1,
+        seq: 2,
+        position: 0,
+      },
       clock,
       idGen,
       config: { detachTimeoutSeconds: 60 },
@@ -416,21 +393,65 @@ describe('GenerationRun', () => {
       },
     });
 
+    const frames = run.ringBuffer.getAll();
+    expect(frames[0]?.event).toBe('snapshot');
+    const snapshot = JSON.parse(frames[0]!.data) as {
+      message: { parts: Array<{ id: string; text: string }> };
+    };
+    expect(snapshot.message.parts[0]).toMatchObject({ id: 'part-existing', text: 'Partial' });
+
     await run.start();
 
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.maxOutputTokens).toBe(2_048 - 100);
     expect(run.currentStatus).toBe('completed');
-    expect(run.totalAccumulatedText).toBe('Partial done');
+    expect(run.totalAccumulatedText).toBe('Partial continued');
     expect(
       run.ringBuffer.getAll().filter((frame) => frame.event === 'part.started'),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(
       run.ringBuffer.getAll().filter((frame) => frame.event === 'part.completed'),
     ).toHaveLength(1);
-    expect(finalized).toMatchObject({
-      finishReason: 'stop',
-      usage: { outputTokens: 150 },
+    expect(finalized).toMatchObject({ finishReason: 'stop', accumulatedText: 'Partial continued' });
+  });
+
+  it('fails a continuation that produced no text', async () => {
+    const clock = { now: () => new Date() };
+    const adapter = {
+      execute: async function* () {
+        yield { type: 'started' as const };
+        yield { type: 'finished' as const, reason: 'stop' as const };
+      },
+      translateError: () => ({
+        category: 'internal_error',
+        safeMessage: 'failed',
+        retryable: false,
+      }),
+    } as unknown as FakeProvider;
+
+    const run = new GenerationRun({
+      generation: createDummyRecord(),
+      userMessageId: 'm-user',
+      assistantMessageId: 'm-assistant',
+      chatRequest: createDummyRequest(),
+      adapter,
+      contextInfo: { truncated: false },
+      resume: {
+        textPartId: 'part-existing',
+        text: 'Partial',
+        nextPosition: 1,
+        seq: 2,
+        position: 0,
+      },
+      clock,
+      idGen: { uuidv7: () => 'part-new' },
+      config: { detachTimeoutSeconds: 60 },
     });
+
+    await run.start();
+
+    expect(run.currentStatus).toBe('failed');
+    const terminalFrame = run.ringBuffer.getAll().find((f) => f.event === 'generation.failed');
+    expect(terminalFrame).toBeDefined();
+    const payload = JSON.parse(terminalFrame!.data) as { error: { code: string } };
+    expect(payload.error.code).toBe('empty_continuation');
   });
 });

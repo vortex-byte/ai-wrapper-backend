@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { runDb } from '@/db/client.ts';
-import { conversations, attachments, generationJobs, messageParts, messages } from '@/db/schema.ts';
+import { conversations, attachments, messageParts, messages } from '@/db/schema.ts';
 import type { TransactionContext } from '@/db/tx.ts';
 import type {
   Conversation,
@@ -71,6 +71,13 @@ const partColumns = {
   createdAt: messageParts.createdAt,
   updatedAt: messageParts.updatedAt,
 } as const;
+
+const latestGenerationId = sql<string | null>`(
+  SELECT gj.id FROM generation_jobs gj
+  WHERE gj.assistant_message_id = messages.id
+  ORDER BY gj.created_at DESC, gj.id DESC
+  LIMIT 1
+)`;
 
 interface ConversationRow {
   id: string;
@@ -333,10 +340,9 @@ export class DrizzleConversationRepository implements ConversationRepository {
     const rows = await runDb(tx)
       .select({
         ...messageColumns,
-        generationId: generationJobs.id,
+        generationId: latestGenerationId,
       })
       .from(messages)
-      .leftJoin(generationJobs, eq(generationJobs.assistantMessageId, messages.id))
       .where(
         and(
           eq(messages.conversationId, conversationId),
@@ -538,10 +544,9 @@ export class DrizzleConversationRepository implements ConversationRepository {
     const messageRows = await runDb(tx)
       .select({
         ...messageColumns,
-        generationId: generationJobs.id,
+        generationId: latestGenerationId,
       })
       .from(messages)
-      .leftJoin(generationJobs, eq(generationJobs.assistantMessageId, messages.id))
       .where(and(...conditions))
       .orderBy(desc(messages.seq))
       .limit(query.limit + 1);
@@ -583,11 +588,10 @@ export class DrizzleConversationRepository implements ConversationRepository {
     const rows = await runDb(tx)
       .select({
         ...messageColumns,
-        generationId: generationJobs.id,
+        generationId: latestGenerationId,
       })
       .from(messages)
       .innerJoin(conversations, eq(messages.conversationId, conversations.id))
-      .leftJoin(generationJobs, eq(generationJobs.assistantMessageId, messages.id))
       .where(
         and(
           eq(messages.id, messageId),
@@ -657,10 +661,9 @@ export class DrizzleConversationRepository implements ConversationRepository {
     const detailRows = await runDb(tx)
       .select({
         ...messageColumns,
-        generationId: generationJobs.id,
+        generationId: latestGenerationId,
       })
       .from(messages)
-      .leftJoin(generationJobs, eq(generationJobs.assistantMessageId, messages.id))
       .where(eq(messages.id, messageRow.id))
       .limit(1);
 

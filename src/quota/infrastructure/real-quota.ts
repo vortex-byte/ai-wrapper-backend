@@ -115,9 +115,6 @@ export class RealQuota implements QuotaPort {
       maxOutputTokensPerRequest: policy.maxOutputTokensPerRequest,
       marginOverride: ctx.marginOverride,
       ...(toolReserveTokens > 0 ? { toolTokens: toolReserveTokens } : {}),
-      ...(ctx.continuationAllowanceTokens !== undefined
-        ? { continuationAllowanceTokens: ctx.continuationAllowanceTokens }
-        : {}),
     });
 
     if (decision.kind === 'exceeds_input_cap') {

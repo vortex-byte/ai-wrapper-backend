@@ -7,6 +7,7 @@ export interface WireMessage {
   readonly role: string;
   readonly status: string;
   readonly finishReason: string | null;
+  readonly error: { readonly code: string; readonly message: string; readonly retryable: boolean } | null;
   readonly createdAt: string;
   readonly generationId: string | null;
   readonly parts: readonly unknown[];
@@ -24,6 +25,7 @@ export function toWireMessage(
     role: message.role,
     status: message.status,
     finishReason: message.finishReason,
+    error: null,
     createdAt: message.createdAt.toISOString(),
     generationId,
     parts: parts.map((part) => ({

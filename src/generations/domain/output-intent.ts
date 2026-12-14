@@ -1,7 +1,6 @@
 export const DEFAULT_OUTPUT_FLOOR = 4_096;
 export const LONG_FORM_FLOOR = 8_192;
 export const FILE_OUTPUT_FLOOR = 16_384;
-export const MAX_CONTINUATIONS = 2;
 
 const LONG_FORM_PATTERN =
   /\b(report|document|essay|article|whitepaper|comprehensive|detailed|step[- ]by[- ]step|in depth|long[- ]form)\b/i;

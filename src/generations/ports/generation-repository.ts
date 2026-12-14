@@ -100,6 +100,13 @@ export interface GenerationRepository {
   /** System lookup by generation ID without user ownership predicate. */
   findById(id: string, tx?: TransactionContext): Promise<GenerationRecord | null>;
 
+  findLatestByAssistantMessageId(
+    assistantMessageId: string,
+    tx?: TransactionContext,
+  ): Promise<GenerationRecord | null>;
+
+  countByAssistantMessageId(assistantMessageId: string, tx?: TransactionContext): Promise<number>;
+
   checkpointText(input: CheckpointTextInput, tx?: TransactionContext): Promise<void>;
 
   /** Advances heartbeat timestamp to signal liveness during non-streaming phases. */

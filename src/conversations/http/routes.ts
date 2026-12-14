@@ -30,6 +30,7 @@ import {
   RenameConversationBodySchema,
   RetryMessageBodySchema,
   SendMessageBodySchema,
+  UuidSchema,
   toGenerationOptions,
 } from './schemas.ts';
 
@@ -185,6 +186,32 @@ export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
     return c.json(ok(result.payload, 'Generation retried.'), 202);
   });
 
+  routes.post('/conversations/:id/messages/:mid/continue', generationLimit, async (c) => {
+    const caller = c.get('auth');
+    if (!caller) throw new AppError('unauthenticated');
+
+    const conversationId = UuidSchema.safeParse(c.req.param('id'));
+    const messageId = UuidSchema.safeParse(c.req.param('mid'));
+    if (!conversationId.success || !messageId.success) {
+      throw new AppError('invalid_request', 'The conversation or message id is invalid.');
+    }
+
+    const idempotencyKey = readIdempotencyKey(c.req.header('idempotency-key'));
+
+    const result = await send.continue({
+      userId: caller.user.id,
+      conversationId: conversationId.data,
+      assistantMessageId: messageId.data,
+      idempotencyKey,
+      requestId: c.get('requestId'),
+    });
+
+    if (result.replayed) {
+      c.header('Idempotency-Replayed', 'true');
+    }
+    return c.json(ok(result.payload, 'Generation continued.'), 202);
+  });
+
   routes.post('/conversations/:id/messages/local', generationLimit, async (c) => {
     const caller = c.get('auth');
     if (!caller) throw new AppError('unauthenticated');
@@ -296,10 +323,19 @@ function toWireMessage(item: MessageWithParts, fileIndex: MessageFileIndex) {
     role: message.role,
     status: message.status,
     finishReason: message.finishReason,
+    error: readMessageError(message.metadata),
     createdAt: message.createdAt.toISOString(),
     generationId: (message.metadata['generationId'] as string | undefined) ?? null,
     parts: parts.map((part) => toWirePart(part, fileIndex, message.role)),
   };
+}
+
+function readMessageError(metadata: Record<string, unknown>) {
+  const value = metadata['error'];
+  if (typeof value !== 'object' || value === null) return null;
+  const { code, message, retryable } = value as Record<string, unknown>;
+  if (typeof code !== 'string' || typeof message !== 'string') return null;
+  return { code, message, retryable: retryable === true };
 }
 
 const BINARY_PART_TYPES: ReadonlySet<MessagePart['type']> = new Set([

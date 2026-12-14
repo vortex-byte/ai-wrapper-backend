@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { runDb } from '@/db/client.ts';
 import { generationJobs, idempotencyKeys, messageParts, usageEvents } from '@/db/schema.ts';
 import type { TransactionContext } from '@/db/tx.ts';
@@ -165,6 +165,31 @@ export class DrizzleGenerationRepository implements GenerationRepository {
       .limit(1);
     const row = rows[0];
     return row ? toRecord(row as GenerationRow) : null;
+  }
+
+  async findLatestByAssistantMessageId(
+    assistantMessageId: string,
+    tx?: TransactionContext,
+  ): Promise<GenerationRecord | null> {
+    const rows = await runDb(tx)
+      .select(generationColumns)
+      .from(generationJobs)
+      .where(eq(generationJobs.assistantMessageId, assistantMessageId))
+      .orderBy(desc(generationJobs.createdAt), desc(generationJobs.id))
+      .limit(1);
+    const row = rows[0];
+    return row ? toRecord(row as GenerationRow) : null;
+  }
+
+  async countByAssistantMessageId(
+    assistantMessageId: string,
+    tx?: TransactionContext,
+  ): Promise<number> {
+    const rows = await runDb(tx)
+      .select({ count: sql<number>`count(*)::int` })
+      .from(generationJobs)
+      .where(eq(generationJobs.assistantMessageId, assistantMessageId));
+    return rows[0]?.count ?? 0;
   }
 
   async checkpointText(input: CheckpointTextInput, tx?: TransactionContext): Promise<void> {

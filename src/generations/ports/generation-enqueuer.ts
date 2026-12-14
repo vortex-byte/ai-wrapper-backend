@@ -14,6 +14,15 @@ export interface EnqueueGenerationInput {
     readonly imageOutput?: { readonly aspectRatio?: string; readonly imageSize?: string } | undefined;
     readonly routedFrom?: string | undefined;
   };
+  readonly resume?:
+    | {
+        readonly textPartId: string;
+        readonly text: string;
+        readonly nextPosition: number;
+        readonly seq: number;
+        readonly position: number;
+      }
+    | undefined;
   readonly timeoutMs?: number | undefined;
 }
 

@@ -8,9 +8,22 @@ import { RingBuffer } from './ring-buffer.ts';
 import { Subscriber } from './subscriber.ts';
 import { TextCoalescer } from './text-coalescer.ts';
 import { heartbeatFrame, type SSEFrame, type GenerationCompletedPayload } from './events.ts';
-import { MAX_CONTINUATIONS } from '@/generations/domain/output-intent.ts';
 
-const MIN_CONTINUATION_TOKENS = 256;
+const COMPLETED_WIRE_REASONS: ReadonlySet<string> = new Set([
+  'stop',
+  'length',
+  'content_filter',
+  'cancelled',
+  'error',
+  'timeout',
+  'interrupted',
+]);
+
+function wireFinishReason(reason: string): GenerationCompletedPayload['finishReason'] {
+  return COMPLETED_WIRE_REASONS.has(reason)
+    ? (reason as GenerationCompletedPayload['finishReason'])
+    : 'stop';
+}
 
 export interface GenerationRunConfig {
   readonly detachTimeoutSeconds: number;
@@ -91,6 +104,7 @@ export interface RunFinalizeInput {
     | undefined;
   readonly accumulatedText: string;
   readonly usage?: TokenUsage | undefined;
+  readonly continuation?: boolean | undefined;
   /** Whether the upstream provider accepted the request (stream connection established / started event). */
   readonly providerAccepted?: boolean | undefined;
   /** Abort reason for a cancelled run (`user_cancel` | `detached`) — the DB `cancel_reason` value. */
@@ -111,6 +125,15 @@ export interface GenerationRunInput {
     readonly compactedMessageCount?: number | undefined;
     readonly reason?: 'context_window' | 'quota' | undefined;
   };
+  readonly resume?:
+    | {
+        readonly textPartId: string;
+        readonly text: string;
+        readonly nextPosition: number;
+        readonly seq: number;
+        readonly position: number;
+      }
+    | undefined;
   readonly clock: Clock;
   readonly idGen: IdGenerator;
   readonly config: GenerationRunConfig;
@@ -207,9 +230,10 @@ export class GenerationRun {
   private providerRequestId: string | null = null;
   private capturedUsage?: TokenUsage | undefined;
   private aggregatedUsage?: TokenUsage | undefined;
-  private continuationDepth = 0;
-  private sawToolEvent = false;
   private textPartDone = false;
+  private readonly appendMode: boolean;
+  private newTextLength = 0;
+  private sawArtifact = false;
   /** Wall-clock start of the provider call and the first text delta, for the TTFT histogram. */
   private runStartedAt: Date | null = null;
   private firstTextAt: Date | null = null;
@@ -239,6 +263,30 @@ export class GenerationRun {
         this.emitFrame('text.delta', { partId, delta });
       },
     });
+
+    this.appendMode = input.resume !== undefined;
+    if (input.resume !== undefined) {
+      this.accumulatedText = input.resume.text;
+      this.currentPartId = input.resume.textPartId;
+      this.nextPartPosition = input.resume.nextPosition;
+      this.ringBuffer.push('snapshot', {
+        message: {
+          id: input.assistantMessageId,
+          seq: input.resume.seq,
+          role: 'assistant',
+          status: 'streaming',
+          finishReason: null,
+          parts: [
+            {
+              id: input.resume.textPartId,
+              position: input.resume.position,
+              type: 'text',
+              text: input.resume.text,
+            },
+          ],
+        },
+      });
+    }
 
     /** Frame #1: message.created (pre-subscribe, at enqueue). */
     this.ringBuffer.push('message.created', {
@@ -306,6 +354,10 @@ export class GenerationRun {
         dummy.close();
         return { canReplay: false, subscriber: dummy };
       }
+    } else if (this.ringBuffer.hasEvicted) {
+      const dummy = new Subscriber(subscriberId);
+      dummy.close();
+      return { canReplay: false, subscriber: dummy };
     }
 
     this.disarmDetachTimer();
@@ -441,20 +493,19 @@ export class GenerationRun {
     try {
       await runCall(this.chatRequest);
 
-      let continuations = 0;
-      while (
+      if (
+        this.appendMode &&
         terminalError === undefined &&
-        terminalReason === 'length' &&
         !signal.aborted &&
-        continuations < MAX_CONTINUATIONS &&
-        this.canContinue()
+        this.newTextLength === 0 &&
+        !this.sawArtifact
       ) {
-        const remaining = this.remainingOutputTokens();
-        if (remaining < MIN_CONTINUATION_TOKENS) break;
-        continuations++;
-        this.continuationDepth = continuations;
-        this.emitFrame('progress', { stage: 'continuing' });
-        await runCall(this.continuationRequest(remaining));
+        terminalReason = 'error';
+        terminalError = {
+          code: 'empty_continuation',
+          message: 'Tidak ada lanjutan yang dihasilkan.',
+          retryable: false,
+        };
       }
 
       if (
@@ -495,41 +546,6 @@ export class GenerationRun {
     }
   }
 
-  private canContinue(): boolean {
-    return (
-      this.accumulatedText.length > 0 &&
-      this.currentPartId !== null &&
-      this.chatRequest.container === undefined &&
-      this.openFilePartIds.length === 0 &&
-      !this.sawToolEvent
-    );
-  }
-
-  private remainingOutputTokens(): number {
-    const used = this.aggregatedUsage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4);
-    return Math.max(0, this.chatRequest.maxOutputTokens - used);
-  }
-
-  private continuationRequest(remainingTokens: number): NormalizedChatRequest {
-    return {
-      ...this.chatRequest,
-      messages: [
-        ...this.chatRequest.messages,
-        { role: 'assistant', parts: [{ type: 'text', text: this.accumulatedText }] },
-        {
-          role: 'user',
-          parts: [
-            {
-              type: 'text',
-              text: 'Continue exactly where you left off. Do not repeat any text.',
-            },
-          ],
-        },
-      ],
-      maxOutputTokens: remainingTokens,
-    };
-  }
-
   private accumulateUsage(usage: TokenUsage): void {
     const prior = this.aggregatedUsage;
     if (prior === undefined) {
@@ -562,7 +578,7 @@ export class GenerationRun {
 
       case 'part_started':
         if (event.partType === 'text') {
-          if (this.continuationDepth > 0) break;
+          if (this.appendMode) break;
           this.currentPartId = this.idGen.uuidv7();
           const position = this.nextPartPosition++;
           if (this.hooks?.onPartStarted !== undefined) {
@@ -604,6 +620,7 @@ export class GenerationRun {
           });
         }
         this.accumulatedText += event.text;
+        this.newTextLength += event.text.length;
         if (this.firstTextAt === null) this.firstTextAt = this.clock.now();
         this.textCoalescer.append(this.currentPartId, event.text);
         if (this.hooks?.onTextChunk !== undefined) {
@@ -617,7 +634,6 @@ export class GenerationRun {
         throw new Error('Adapter emitted unsupported artifact_chunk');
 
       case 'tool_started': {
-        this.sawToolEvent = true;
         const command = commandFromToolInput(event.input);
         this.emitFrame('tool.started', {
           partId: this.currentPartId ?? '',
@@ -714,6 +730,7 @@ export class GenerationRun {
     name?: string,
     mimeType?: string,
   ): Promise<void> {
+    this.sawArtifact = true;
     const partId = this.idGen.uuidv7();
     const position = this.nextPartPosition++;
     this.filePartIdsByIndex.set(index, partId);
@@ -757,6 +774,7 @@ export class GenerationRun {
     readonly index?: number | undefined;
     readonly revisedPrompt?: string | undefined;
   }): Promise<void> {
+    this.sawArtifact = true;
     let partId = this.filePartIdForIndex(event.index);
     if (partId === null) {
       await this.openFilePart(
@@ -819,6 +837,7 @@ export class GenerationRun {
     // The abort reason (`user_cancel` | `detached` | `shutdown`) is what the DB
     // `cancel_reason` CHECK accepts — distinct from the wire `finishReason` ('cancelled').
     let cancelReason: string | undefined;
+    let terminal: { readonly event: SSEFrame['event']; readonly payload: unknown };
 
     const signal = this.abortController.signal;
     if (signal.aborted) {
@@ -827,16 +846,17 @@ export class GenerationRun {
         this.status = 'cancelled';
         finishReason = 'cancelled';
         cancelReason = String(abortReason);
-        this.emitFrame('generation.cancelled', { reason: String(abortReason) });
+        terminal = {
+          event: 'generation.cancelled',
+          payload: { reason: String(abortReason) },
+        };
       } else if (abortReason === 'timeout') {
         this.status = 'failed';
         finishReason = 'timeout';
         const code = 'generation_timeout';
         const msg = 'The generation timed out.';
-        this.emitFrame('generation.failed', {
-          error: { code, message: msg, retryable: true },
-        });
         error = { code, message: msg, retryable: true };
+        terminal = { event: 'generation.failed', payload: { error } };
       } else {
         this.status = 'failed';
         finishReason = abortReason === 'shutdown' ? 'interrupted' : 'error';
@@ -850,21 +870,22 @@ export class GenerationRun {
           abortReason === 'shutdown'
             ? 'The generation was interrupted by server shutdown.'
             : 'The generation was cancelled.';
-        this.emitFrame('generation.failed', {
-          error: { code, message: msg, retryable: false },
-        });
         error = { code, message: msg, retryable: false };
+        terminal = { event: 'generation.failed', payload: { error } };
       }
     } else if (error !== undefined) {
       this.status = 'failed';
-      this.emitFrame('generation.failed', {
-        error: { code: error.code, message: error.message, retryable: error.retryable },
-      });
+      terminal = {
+        event: 'generation.failed',
+        payload: {
+          error: { code: error.code, message: error.message, retryable: error.retryable },
+        },
+      };
     } else {
       this.status = 'completed';
       const usage = this.aggregatedUsage ?? this.capturedUsage;
       const completedPayload: GenerationCompletedPayload = {
-        finishReason: (finishReason as GenerationCompletedPayload['finishReason']) || 'stop',
+        finishReason: wireFinishReason(finishReason),
         usage: {
           input: usage?.inputTokens ?? 0,
           output: usage?.outputTokens ?? Math.ceil(this.accumulatedText.length / 4),
@@ -872,7 +893,7 @@ export class GenerationRun {
         },
         remainingQuota: null,
       };
-      this.emitFrame('generation.completed', completedPayload);
+      terminal = { event: 'generation.completed', payload: completedPayload };
     }
 
     if (this.hooks?.onFinalize !== undefined) {
@@ -885,6 +906,7 @@ export class GenerationRun {
           accumulatedText: this.accumulatedText,
           usage: this.aggregatedUsage ?? this.capturedUsage,
           providerAccepted: this.providerAccepted,
+          ...(this.appendMode ? { continuation: true } : {}),
           ...(cancelReason !== undefined ? { cancelReason } : {}),
           ...(this.currentPartId !== null ? { fallbackPartId: this.currentPartId } : {}),
         });
@@ -906,6 +928,8 @@ export class GenerationRun {
         // Suppress hook errors in run loop
       }
     }
+
+    this.emitFrame(terminal.event, terminal.payload);
 
     for (const sub of this.subscribers.values()) {
       sub.close();

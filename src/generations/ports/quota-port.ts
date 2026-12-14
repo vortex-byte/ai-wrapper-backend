@@ -23,8 +23,6 @@ export interface ReserveContext {
   readonly imageGeneration?: boolean | undefined;
   /** The turn may execute code in a container and emit generated files. */
   readonly containerGeneration?: boolean | undefined;
-  /** Extra input allowance reserved for automatic continuations. */
-  readonly continuationAllowanceTokens?: number | undefined;
   /** Model context cap for per-request input token validation. */
   readonly maxInputTokensForRequest?: number | undefined;
 }

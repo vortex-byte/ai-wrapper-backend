@@ -185,6 +185,10 @@ The project includes an operational CLI for management tasks:
   ```bash
   bun run cli migrate:check
   ```
+- Rebuild a disposable database from scratch (drops `public`, replays every migration; refuses when `NODE_ENV=production`):
+  ```bash
+  bun run cli migrate:fresh --yes
+  ```
 - Provision or update an administrator account:
   ```bash
   bun run cli bootstrap-admin --email <email> [--display-name <name>] [--password <password>] [--force]

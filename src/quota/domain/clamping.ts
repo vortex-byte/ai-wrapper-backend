@@ -19,8 +19,6 @@ export interface ReservationMathInput {
   readonly marginOverride?: number | undefined;
   /** Fixed synthetic token tariff reserved up front for tool work. */
   readonly toolTokens?: number | undefined;
-  /** Extra input allowance reserved for automatic continuations. */
-  readonly continuationAllowanceTokens?: number | undefined;
 }
 
 export type ReservationDecision =
@@ -36,8 +34,7 @@ export type ReservationDecision =
 
 export function computeReservation(input: ReservationMathInput): ReservationDecision {
   const margin = input.marginOverride ?? (input.hasMediaParts ? MARGIN_MEDIA : MARGIN_EXACT);
-  const estInputTokens =
-    Math.ceil(input.estimatedInputTokens * margin) + (input.continuationAllowanceTokens ?? 0);
+  const estInputTokens = Math.ceil(input.estimatedInputTokens * margin);
   const toolTokens = input.toolTokens ?? 0;
 
   const remaining = input.limitTokens - input.usedTokens - input.reservedTokens;

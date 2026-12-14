@@ -28,6 +28,15 @@ export interface EnqueueInput {
     readonly compactedMessageCount?: number | undefined;
     readonly reason?: 'context_window' | 'quota' | undefined;
   };
+  readonly resume?:
+    | {
+        readonly textPartId: string;
+        readonly text: string;
+        readonly nextPosition: number;
+        readonly seq: number;
+        readonly position: number;
+      }
+    | undefined;
   readonly timeoutMs?: number | undefined;
   readonly hooks?: GenerationRunHooks | undefined;
 }
@@ -139,6 +148,7 @@ export class GenerationManager {
       chatRequest: input.chatRequest,
       adapter,
       contextInfo: input.contextInfo,
+      ...(input.resume !== undefined ? { resume: input.resume } : {}),
       clock: this.clock,
       idGen: this.idGen,
       config: {
@@ -260,20 +270,22 @@ export class GenerationManager {
         },
         onFailure: async (failure) => {
           if (this.conversationRepo === undefined) return;
-          await this.conversationRepo.insertParts([
-            {
-              id: this.idGen.uuidv7(),
-              messageId: input.assistantMessageId,
-              position: failure.partPosition,
-              type: 'text',
-              status: 'failed',
-              textContent: null,
-              data: { error: { code: failure.code, message: failure.message } },
-              fileId: null,
-              createdAt: this.clock.now(),
-              updatedAt: this.clock.now(),
-            },
-          ]);
+          if (input.resume === undefined) {
+            await this.conversationRepo.insertParts([
+              {
+                id: this.idGen.uuidv7(),
+                messageId: input.assistantMessageId,
+                position: failure.partPosition,
+                type: 'text',
+                status: 'failed',
+                textContent: null,
+                data: { error: { code: failure.code, message: failure.message } },
+                fileId: null,
+                createdAt: this.clock.now(),
+                updatedAt: this.clock.now(),
+              },
+            ]);
+          }
           if (messageFinalized) return;
           await this.conversationRepo.updateMessage(input.assistantMessageId, {
             status: 'failed',
@@ -298,6 +310,7 @@ export class GenerationManager {
                 error: outcome.error,
                 accumulatedText: outcome.accumulatedText,
                 usage: outcome.usage,
+                ...(outcome.continuation === true ? { continuation: true } : {}),
                 ...(outcome.providerAccepted !== undefined
                   ? { providerAccepted: outcome.providerAccepted }
                   : {}),

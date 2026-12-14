@@ -98,7 +98,7 @@ type that string encodes. Header names are case-insensitive on the wire.
 |---|---|---|---|
 | `Set-Cookie: __Host-session=…` | string (Set-Cookie) | `POST /api/auth/login` (200) and `POST /api/me/password` (200) | Attributes `HttpOnly; Secure; SameSite=Lax; Path=/` and **no** `Domain`. On login it issues the session; on password change it carries the rotated session id. |
 | `Set-Cookie: __Host-session=; Max-Age=0` | string (Set-Cookie) | `DELETE /api/auth/session` (200) | Clears the cookie; same attributes as the issue form. |
-| `Idempotency-Replayed` | string, literal `true` | `2xx` of a replayed `POST …/messages` / retry (§6.2, §6.3) | Omitted on the first, non-replayed response. The body is byte-identical to the original. |
+| `Idempotency-Replayed` | string, literal `true` | `2xx` of a replayed `POST …/messages` / retry / continue (§6.2, §6.3, §6.4) | Omitted on the first, non-replayed response. The body is byte-identical to the original. |
 | `RateLimit-Limit` | integer as string, `>= 0` | 2xx of rate-limited routes | Max requests in the current window (§16). |
 | `RateLimit-Remaining` | integer as string, `>= 0` | 2xx of rate-limited routes | Requests left in the window. Exposed to the SPA via CORS. |
 | `RateLimit-Reset` | integer as string (Unix seconds) | 2xx of rate-limited routes | When the window resets. |
@@ -446,7 +446,7 @@ Lists messages and message parts for a conversation thread with backward sequenc
 ```json
 { "status": "ok", "message": "", "data": { "items": [
     { "id": "…", "seq": 13, "role": "assistant", "status": "complete",
-      "finishReason": "stop", "createdAt": "…", "generationId": "…",
+      "finishReason": "stop", "error": null, "createdAt": "…", "generationId": "…",
       "parts": [
         { "id": "…", "position": 0, "type": "text", "format": "markdown", "text": "…" },
         { "id": "…", "position": 1, "type": "image", "origin": "assistant",
@@ -461,6 +461,12 @@ Lists messages and message parts for a conversation thread with backward sequenc
 Message `status`: `streaming | complete | incomplete | failed`.
 File `status`: `available | processing | expired | missing` (`expired`/`missing` → no `downloadUrl`).
 `file.name` is the real download name; generated files keep the provider filename with its extension.
+
+`error` is `null` unless the run stopped abnormally. It is persisted with the message, so it is still
+present on later reads: `content_filtered` (blocked answer), `empty_response` (no visible output),
+`stopped_early` (server-tool loop exhausted), `generation_interrupted`, or the failure code from
+`generation.failed` (`provider_unavailable`, `generation_timeout`, …). `finishReason: "length"` is not
+an error; it means the answer hit the output limit and can be continued (§6.4).
 
 **Part types (wire):**
 
@@ -576,6 +582,78 @@ generation history.
 
 `202` with the same `data` shape as §6.2. Requires `Idempotency-Key`.
 
+### 6.4 `POST /api/conversations/:id/messages/:mid/continue`
+
+Appends more text to an answer that stopped at the output limit (`finishReason: "length"`) **without
+regenerating it**. The provider call is prefilled with the existing text plus a short "continue"
+instruction; the new text is appended to the **same** assistant message and the **same** text part, so
+the transcript keeps one bubble.
+
+Only the latest message of the conversation can be continued, and only when it is an assistant answer
+whose parts are all text. Its `maxOutputTokens` is copied from the generation that produced the answer
+(the request limit is not recomputed). A message can be continued at most 3 times.
+
+**Path parameters:**
+| Parameter | Value type | Required | Description |
+|---|---|---|---|
+| `id` | string (UUIDv7) | Yes | Conversation ID. |
+| `mid` | string (UUIDv7) | Yes | Assistant message ID to continue. |
+
+**Request headers:**
+| Header | Value type | Required | Description |
+|---|---|---|---|
+| `Idempotency-Key` | string (UUIDv7) | Yes | Unique idempotency key. |
+| `X-CSRF-Token` | string | Yes | Stateless CSRF verification token. |
+
+No request body.
+
+`202` with the same `data` shape as §6.2; `assistantMessage.id` equals `mid` and its `status` is
+`streaming` again. `userMessage` is the existing prompt that produced the answer — continuing does not
+create a message or allocate a seq. The stream (§7.2) starts with a `snapshot` frame carrying the
+existing text, then `text.delta` frames append to it.
+
+**Errors:** `400 invalid_request` (not a truncated answer, or a malformed id / missing Idempotency-Key),
+`404 not_found` (not the caller's message), `409 conflict` (still streaming, not the latest message, or
+the continue limit was reached), `409 generation_in_progress`, `409 model_unavailable`,
+`422 context_too_large` (no room left in the context window), `422 idempotency_key_reuse`,
+`429 quota_exceeded`, `503 service_busy`.
+
+Continuing reuses the skill selection recorded on the generation that produced the answer.
+
+### 6.5 Prompt skills
+
+Platform skills are named Markdown blocks authored by a `super_admin` and applied per turn through
+`options.skillSlugs`. The API appends each selected body to the system prompt between the platform
+system prompt and the model/provider addendum; nothing about them is provider-specific.
+
+`GET /api/skills` — any authenticated user. Returns the enabled skills only, without bodies:
+
+```json
+{ "status": "ok", "data": { "items": [
+  { "slug": "ringkasan-eksekutif", "name": "Ringkasan eksekutif", "description": "Ringkas jawaban panjang." }
+] } }
+```
+
+`GET /api/admin/skills`, `POST /api/admin/skills`, `PATCH /api/admin/skills/:id`,
+`DELETE /api/admin/skills/:id` — `super_admin` only, same CSRF and session rules as §12.3.
+
+**Create body:**
+| Field | Value type | Required | Description |
+|---|---|---|---|
+| `slug` | string | No | Lowercase letters, digits, and hyphens; unique. When omitted the server derives it from `name` (kebab-case, with a numeric suffix on collision). |
+| `name` | string | Yes | Display name, max 120 chars. |
+| `description` | string | No | Shown in the composer picker, max 280 chars. |
+| `body` | string | Yes | Markdown instructions, max 20 000 chars. |
+| `enabled` | boolean | No | Defaults to `true`; disabled skills cannot be selected. |
+| `sortOrder` | integer | No | Ascending order in the picker, defaults to `0`. |
+
+`PATCH` accepts any subset of `slug`, `name`, `description`, `body`, `enabled`, `sortOrder`. Responses
+carry the full skill including `id`, `slug`, and timestamps.
+
+**Errors:** `400 invalid_request` (schema violation, or an oversized aggregate selection),
+`403 forbidden` (not a `super_admin`), `404 not_found`, `409 conflict` (the requested `slug` is
+already in use, or slug generation failed).
+
 ---
 
 ## 7. Generations & streaming
@@ -663,7 +741,7 @@ data: {"finishReason":"stop","usage":{"inputTokens":18250,"outputTokens":1190,"q
 | `generation.completed` | `{finishReason, usage:{input,output,quotaTokens}, remainingQuota}` | terminal ✅ |
 | `generation.cancelled` | `{reason}` | terminal |
 | `generation.failed` | `{error:{code,message,retryable}}` | terminal ❌ |
-| `snapshot` | `{message with parts so far}` | sent when replay from the ring buffer is impossible |
+| `snapshot` | `{message with parts so far}` | first frame of a continuation run, or sent when replay from the ring buffer is impossible |
 | `:heartbeat` | — (comment) | every 15 s |
 | reserved | `tool.*`, `reasoning.delta` | clients must ignore unknown events |
 

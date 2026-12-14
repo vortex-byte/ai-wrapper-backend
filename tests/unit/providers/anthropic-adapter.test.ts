@@ -365,6 +365,7 @@ describe('AnthropicAdapter (Unit)', () => {
 
     expect(await testReason('refusal')).toBe('content_filter');
     expect(await testReason('model_context_window_exceeded')).toBe('length');
+    expect(await testReason('pause_turn_exceeded')).toBe('pause_turn_exceeded');
   });
 
   it('translates Anthropic 413 request_too_large to context_too_large', () => {

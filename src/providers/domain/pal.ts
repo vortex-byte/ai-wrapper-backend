@@ -136,7 +136,13 @@ export type GenerationEvent =
   | { readonly type: 'usage'; readonly usage: TokenUsage; readonly final: boolean }
   | {
       readonly type: 'finished';
-      readonly reason: 'stop' | 'length' | 'content_filter' | 'tool_use' | 'other';
+      readonly reason:
+        | 'stop'
+        | 'length'
+        | 'content_filter'
+        | 'tool_use'
+        | 'pause_turn_exceeded'
+        | 'other';
     }
   | { readonly type: 'error'; readonly error: ProviderError };
 

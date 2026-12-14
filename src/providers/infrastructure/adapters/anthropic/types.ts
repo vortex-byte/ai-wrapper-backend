@@ -1,4 +1,10 @@
-export type FinishReason = 'stop' | 'length' | 'content_filter' | 'tool_use' | 'other';
+export type FinishReason =
+  | 'stop'
+  | 'length'
+  | 'content_filter'
+  | 'tool_use'
+  | 'pause_turn_exceeded'
+  | 'other';
 
 export interface AnthropicClientLike {
   models: {

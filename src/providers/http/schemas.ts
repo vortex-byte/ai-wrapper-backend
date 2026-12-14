@@ -20,7 +20,7 @@ const SecretRefSchema = z
   .trim()
   .min(1)
   .max(128)
-  .regex(/^[A-Z][A-Z0-9_]*_(KEY|TOKEN|SECRET)$/, 'Use an API key or token variable name, e.g. OPENAI_API_KEY.')
+  .regex(/^[A-Z][A-Z0-9_]*$/, 'Use an uppercase environment variable name, e.g. OPENAI_API_KEY.')
   .refine((name) => !FORBIDDEN_SECRET_NAMES.has(name.toUpperCase()), {
     message: 'Referencing system database or session secrets is forbidden.',
   });

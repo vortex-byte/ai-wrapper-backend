@@ -49,13 +49,21 @@ describe('EnvSecretResolver & SecretRef validation', () => {
     });
     expect(forbiddenSecret.success).toBe(false);
 
-    const nonKeySecret = CreateProviderBodySchema.safeParse({
+    const anyEnvName = CreateProviderBodySchema.safeParse({
       key: 'openai',
       displayName: 'OpenAI',
       adapter: 'openai',
       secretRef: 'MY_RANDOM_ENV',
     });
-    expect(nonKeySecret.success).toBe(false);
+    expect(anyEnvName.success).toBe(true);
+
+    const lowerCaseSecret = CreateProviderBodySchema.safeParse({
+      key: 'openai',
+      displayName: 'OpenAI',
+      adapter: 'openai',
+      secretRef: 'my_random_env',
+    });
+    expect(lowerCaseSecret.success).toBe(false);
 
     const invalidScheme = CreateProviderBodySchema.safeParse({
       key: 'openai',

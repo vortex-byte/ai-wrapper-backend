@@ -114,7 +114,7 @@ export function parseProviderDialectOverride(value: unknown): ProviderDialectOve
   return parsed.success ? (parsed.data as ProviderDialectOverride) : {};
 }
 
-function isFirstParty(adapter: string, baseUrl: string | undefined): boolean {
+function isFirstPartyDeployment(adapter: string, baseUrl: string | undefined): boolean {
   if (baseUrl === undefined || baseUrl === '') return true;
   let host: string;
   try {
@@ -132,6 +132,13 @@ function isFirstParty(adapter: string, baseUrl: string | undefined): boolean {
     default:
       return false;
   }
+}
+
+/** True when the deployment is the provider's own API, not a compatible proxy. */
+export function isFirstPartyProvider(
+  provider: Pick<ProviderRuntimeConfig, 'adapter' | 'baseUrl'>,
+): boolean {
+  return isFirstPartyDeployment(provider.adapter, provider.baseUrl);
 }
 
 function baseDialect(adapter: string, firstParty: boolean): ProviderDialect {
@@ -257,7 +264,7 @@ function mergeDialect(base: ProviderDialect, override: ProviderDialectOverride):
 }
 
 export function resolveDialect(provider: ProviderDialectInput): ProviderDialect {
-  const firstParty = isFirstParty(provider.adapter, provider.baseUrl);
+  const firstParty = isFirstPartyDeployment(provider.adapter, provider.baseUrl);
   const merged = mergeDialect(
     baseDialect(provider.adapter, firstParty),
     parseProviderDialectOverride(provider.config),

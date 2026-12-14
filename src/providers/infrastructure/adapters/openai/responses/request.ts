@@ -12,7 +12,8 @@ import {
   resolveReasoningEffort,
 } from '../config.ts';
 import { getLogger } from '@/observability/logger.ts';
-import { resolveDialect } from '@/providers/domain/dialect.ts';
+import { isFirstPartyProvider, resolveDialect } from '@/providers/domain/dialect.ts';
+import { createHash } from 'node:crypto';
 import { supportsSamplingParams } from '../chat/request.ts';
 
 function chatOnlyOverride(req: NormalizedChatRequest): boolean {
@@ -349,6 +350,13 @@ export async function buildResponsesRequest(
   const instructions =
     `${base}${req.container !== undefined ? outputDirAddendum(hasShell) : ''}`.trimStart();
   const contextManagement = compactionConfig(req);
+  const cacheKey =
+    isFirstPartyProvider(req.provider) && instructions.length > 0
+      ? createHash('sha256')
+          .update(`${req.model.apiModelId}\n${instructions}`)
+          .digest('hex')
+          .slice(0, 32)
+      : undefined;
 
   return {
     model: req.model.apiModelId,
@@ -356,6 +364,7 @@ export async function buildResponsesRequest(
     input: await buildResponsesInput(req),
     max_output_tokens: req.maxOutputTokens,
     stream: true,
+    ...(cacheKey !== undefined ? { prompt_cache_key: cacheKey } : {}),
     store: req.model.config['storeResponses'] === true,
     truncation: contextManagement !== undefined ? 'auto' : 'disabled',
     safety_identifier: req.metadata.userIdHash,

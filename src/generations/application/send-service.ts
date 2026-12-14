@@ -42,6 +42,12 @@ import { canGenerateImages, conversationCapable, imageToolSupported } from '@/pr
 import { validatePartsForModel } from '@/providers/domain/capability-validation.ts';
 import type { Finalizer } from './finalizer.ts';
 import { MAX_CONTINUATIONS, outputFloor } from '../domain/output-intent.ts';
+import {
+  renderSkillPrompt,
+  skillRefs,
+  type SkillRecord,
+} from '@/skills/domain/skill.ts';
+import type { SkillService } from '@/skills/application/skill-service.ts';
 
 function assertConversationTarget(capabilities: ModelCapabilities): void {
   if (conversationCapable(capabilities)) return;
@@ -208,6 +214,7 @@ export interface SendMessageDeps {
   readonly attachmentRepo?: AttachmentRepository | undefined;
   readonly finalizer?: Finalizer | undefined;
   readonly settings?: SettingsService | undefined;
+  readonly skills?: SkillService | undefined;
   readonly jobQueue?: JobQueue | undefined;
 }
 
@@ -220,6 +227,7 @@ export interface GenerationOptions {
   readonly tools?: { readonly imageGeneration?: boolean | undefined } | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
   readonly imageOutput?: ImageOutputOptions | undefined;
+  readonly skillSlugs?: readonly string[] | undefined;
 }
 
 export interface SendMessageInput {
@@ -273,6 +281,17 @@ export interface SendService {
 
 const MAX_CONTENT_CHARS = 200_000;
 const MIN_REASONING_OUTPUT_TOKENS = 256;
+
+async function resolveSkills(
+  deps: SendMessageDeps,
+  slugs: readonly string[] | undefined,
+): Promise<readonly SkillRecord[]> {
+  if (slugs === undefined || slugs.length === 0) return [];
+  if (deps.skills === undefined) {
+    throw new AppError('invalid_request', 'Skills are not available.');
+  }
+  return deps.skills.resolveSelection(slugs);
+}
 
 export function createSendService(deps: SendMessageDeps): SendService {
   /** Finalizes a committed generation that could not be enqueued into the orchestrator. */
@@ -383,6 +402,8 @@ export function createSendService(deps: SendMessageDeps): SendService {
         throw new AppError('invalid_request', 'The message is too long.');
       }
 
+      const skills = await resolveSkills(deps, input.options?.skillSlugs);
+      const skillPrompt = renderSkillPrompt(skills);
       const requestHash = canonicalRequestHash(input.conversationId, input.parts, input.options);
       const newParts: NormalizedPart[] = [
         ...textParts.map((part) => ({
@@ -475,6 +496,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
           model: runtime.model,
           provider: runtime.provider,
           ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+          ...(skillPrompt !== undefined ? { skillPrompt } : {}),
           newParts,
           history: history.items,
           maxOutputTokensOverride: desiredMaxOutput,
@@ -588,7 +610,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
               estInputTokens: built.estimatedTokens,
               maxOutputTokens,
               modelLock: { modelId: model.id, providerId: provider.id, configVersion: null },
-              options: toStoredOptions(input.options, reasoningEffort),
+              options: toStoredOptions(input.options, reasoningEffort, skills),
               contextInfo: {
                 truncated: built.truncation.truncated,
                 droppedMessageCount: built.truncation.droppedMessageCount,
@@ -873,6 +895,8 @@ export function createSendService(deps: SendMessageDeps): SendService {
         );
       }
 
+      const skills = await resolveSkills(deps, input.options?.skillSlugs);
+      const skillPrompt = renderSkillPrompt(skills);
       const requestHash = createHash('sha256')
         .update(JSON.stringify({ retryUserMessageId: input.userMessageId, options: input.options }))
         .digest('hex');
@@ -945,6 +969,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
           model: runtime.model,
           provider: runtime.provider,
           ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+          ...(skillPrompt !== undefined ? { skillPrompt } : {}),
           newParts: userParts,
           history: history.items,
           maxOutputTokensOverride: desiredMaxOutput,
@@ -1019,7 +1044,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
               estInputTokens: built.estimatedTokens,
               maxOutputTokens,
               modelLock: { modelId: model.id, providerId: provider.id, configVersion: null },
-              options: toStoredOptions(input.options, reasoningEffort),
+              options: toStoredOptions(input.options, reasoningEffort, skills),
               contextInfo: {
                 truncated: built.truncation.truncated,
                 droppedMessageCount: built.truncation.droppedMessageCount,
@@ -1221,6 +1246,7 @@ export function canonicalRequestHash(
     imageGeneration: options?.tools?.imageGeneration === true,
     imageOutput: options?.imageOutput ?? null,
     reasoningEffort: options?.reasoningEffort ?? null,
+    skillSlugs: options?.skillSlugs ?? null,
   });
   return createHash('sha256').update(canonical).digest('hex');
 }
@@ -1241,6 +1267,7 @@ function chatResponseModalities(
 function toStoredOptions(
   options: GenerationOptions | undefined,
   resolvedReasoningEffort: ReasoningEffort | undefined,
+  skills: readonly SkillRecord[],
 ): Readonly<Record<string, unknown>> {
   const reasoningEffort = options?.reasoningEffort ?? resolvedReasoningEffort;
   return {
@@ -1248,6 +1275,7 @@ function toStoredOptions(
     ...(options?.tools !== undefined ? { tools: { ...options.tools } } : {}),
     ...(options?.imageOutput !== undefined ? { imageOutput: { ...options.imageOutput } } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(skills.length > 0 ? { skills: skillRefs(skills) } : {}),
   };
 }
 

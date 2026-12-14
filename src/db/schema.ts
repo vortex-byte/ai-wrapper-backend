@@ -112,6 +112,33 @@ export const systemSettings = pgTable('system_settings', {
     .default(sql`now()`),
 });
 
+export const skills = pgTable(
+  'skills',
+  {
+    id: uuid('id').primaryKey(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    body: text('body').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamptz('created_at')
+      .notNull()
+      .default(sql`now()`),
+    updatedAt: timestamptz('updated_at')
+      .notNull()
+      .default(sql`now()`),
+  },
+  (table) => [
+    uniqueIndex('skills_slug_uq').on(table.slug),
+    index('skills_enabled_idx').on(table.enabled, table.sortOrder),
+  ],
+);
+
+
 export const errorEvents = pgTable('error_events', {
   id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
   occurredAt: timestamptz('occurred_at')

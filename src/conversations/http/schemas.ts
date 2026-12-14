@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { decodeSeqCursor } from '@/cursor.ts';
 import { REASONING_EFFORTS } from '@/providers/domain/capabilities.ts';
 import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES } from '@/settings/domain/settings.ts';
+import { SKILL_LIMITS, SkillSlugSchema } from '@/skills/domain/skill.ts';
 import type { GenerationOptions } from '@/generations/application/send-service.ts';
 
 const CursorSchema = z
@@ -81,6 +82,7 @@ const SendOptionsSchema = z
         imageSize: z.enum(IMAGE_SIZES).optional(),
       })
       .optional(),
+    skillSlugs: z.array(SkillSlugSchema).max(SKILL_LIMITS.maxPerTurn).optional(),
   })
   .optional();
 
@@ -127,6 +129,7 @@ export function toGenerationOptions(
           },
         }
       : {}),
+    ...(options.skillSlugs !== undefined ? { skillSlugs: options.skillSlugs } : {}),
   };
 }
 export type RetryMessageBody = z.infer<typeof RetryMessageBodySchema>;

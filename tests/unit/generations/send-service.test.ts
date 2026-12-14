@@ -70,4 +70,20 @@ describe('canonicalRequestHash', () => {
     });
     expect(low).not.toBe(high);
   });
+
+  it('changes with the skill selection and is order-sensitive', () => {
+    const none = canonicalRequestHash(CONV, [{ type: 'text', text: 'Hi' }], undefined);
+    const one = canonicalRequestHash(CONV, [{ type: 'text', text: 'Hi' }], {
+      skillSlugs: ['alpha'],
+    });
+    const two = canonicalRequestHash(CONV, [{ type: 'text', text: 'Hi' }], {
+      skillSlugs: ['alpha', 'beta'],
+    });
+    const swapped = canonicalRequestHash(CONV, [{ type: 'text', text: 'Hi' }], {
+      skillSlugs: ['beta', 'alpha'],
+    });
+    expect(none).not.toBe(one);
+    expect(one).not.toBe(two);
+    expect(two).not.toBe(swapped);
+  });
 });

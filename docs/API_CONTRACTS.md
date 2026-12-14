@@ -501,6 +501,7 @@ Submits a new user message turn, reserves quota tokens, and queues assistant gen
 | `options.tools` | object | No | Built-in provider tool toggles. |
 | `options.tools.imageGeneration` | boolean | No | Request-scoped opt-in to provider-hosted image generation (default `false`). Only honoured when the model declares `capabilities.imageGeneration` with `mode: "tool"`; a model without the capability, or an image endpoint (`mode: "provider"`), fails `422 unsupported_for_model`. Adds the image-generation token tariff to the quota reservation for that turn. |
 | `options.reasoningEffort` | string (`low` \| `medium` \| `high` \| `xhigh` \| `max`) | No | Reasoning depth for this turn. Must be one of `capabilities.reasoning.availableEfforts`; omitted means `capabilities.reasoning.defaultEffort`. A model without `capabilities.reasoning` rejects the field with `422 unsupported_for_model`. |
+| `options.skillSlugs` | array of string | No | Enabled platform skill slugs applied to this turn, in order, at most 8. Each body is appended to the system prompt as a delimited `<skill>` block, so the turn costs their tokens. Unknown or disabled slugs fail `400 invalid_request` (`details.unknown` / `details.disabled`). |
 
 > **Document generation stays registry-level; image generation is per request.** Container skills and
 > code execution are enabled on the model record (`capabilities.documentGeneration` plus

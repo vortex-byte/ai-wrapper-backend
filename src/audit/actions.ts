@@ -20,6 +20,9 @@ export const AUDIT_ACTIONS = {
   modelDelete: 'model.delete',
   modelPriceSet: 'model.price_set',
   settingsUpdate: 'settings.update',
+  skillCreate: 'skill.create',
+  skillUpdate: 'skill.update',
+  skillDelete: 'skill.delete',
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];

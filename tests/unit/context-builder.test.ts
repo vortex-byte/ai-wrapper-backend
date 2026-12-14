@@ -855,6 +855,50 @@ describe('Context Builder', () => {
   });
 });
 
+describe('Context Builder skills', () => {
+  it('places skill blocks between the platform prompt and the addendum', () => {
+    const result = buildContext({
+      requestId: 'req-skill',
+      generationId: 'gen-skill',
+      model: mockModel,
+      provider: mockProvider,
+      platformSystemPrompt: 'Platform prompt.',
+      skillPrompt: '<skill name="ringkasan">\nLima poin.\n</skill>',
+      newParts: [{ type: 'text', text: 'Hello AI' }],
+      history: [],
+      userIdHash: 'hash-1',
+    });
+
+    expect(result.request.system).toBe(
+      'Platform prompt.\n\n<skill name="ringkasan">\nLima poin.\n</skill>\n\nModel addendum.',
+    );
+  });
+
+  it('inlines the prompt into the user turn when the model has no system role', () => {
+    const result = buildContext({
+      requestId: 'req-skill-fallback',
+      generationId: 'gen-skill-fallback',
+      model: {
+        ...mockModel,
+        capabilities: { ...mockModel.capabilities, systemPrompt: false },
+        config: {},
+      },
+      provider: { ...mockProvider, config: {} },
+      platformSystemPrompt: 'Platform prompt.',
+      skillPrompt: '<skill name="ringkasan">\nLima poin.\n</skill>',
+      newParts: [{ type: 'text', text: 'Hello AI' }],
+      history: [],
+      userIdHash: 'hash-1',
+    });
+
+    expect(result.request.system).toBeUndefined();
+    const parts = result.request.messages.at(-1)?.parts ?? [];
+    const text = parts.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(text).toContain('<skill name="ringkasan">');
+    expect(text).toContain('Hello AI');
+  });
+});
+
 function historyMessage(seq: number, role: 'user' | 'assistant') {
   return {
     id: `msg-${seq}`,

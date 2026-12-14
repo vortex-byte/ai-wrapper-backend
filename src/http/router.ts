@@ -12,6 +12,7 @@ import { quotaRoutes } from '../quota/http/routes.ts';
 import { attachmentRoutes } from '../attachments/http/routes.ts';
 import { reportingRoutes } from '../reporting/http/routes.ts';
 import { settingsRoutes } from '../settings/http/routes.ts';
+import { skillRoutes } from '../skills/http/routes.ts';
 import type { AppEnv } from './types.ts';
 
 export function apiRouter(config: Config, services: Services): Hono<AppEnv> {
@@ -103,6 +104,15 @@ export function apiRouter(config: Config, services: Services): Hono<AppEnv> {
       registryRepository: services.registryRepository,
       clock: services.clock,
       idGen: services.idGen,
+    }),
+  );
+
+  api.route(
+    '/',
+    skillRoutes({
+      skills: services.skills,
+      auth: services.auth,
+      config,
     }),
   );
 

@@ -23,6 +23,7 @@ export interface ContextBuilderInput {
   readonly model: ModelRuntimeConfig;
   readonly provider: ProviderRuntimeConfig;
   readonly platformSystemPrompt?: string;
+  readonly skillPrompt?: string;
   readonly newParts: readonly NormalizedPart[];
   readonly history: readonly MessageWithParts[];
   readonly maxOutputTokensOverride?: number;
@@ -60,7 +61,7 @@ export interface BuildContextResult {
 }
 
 export function buildContext(input: ContextBuilderInput): BuildContextResult {
-  const { model, provider, platformSystemPrompt, newParts, history } = input;
+  const { model, provider, platformSystemPrompt, skillPrompt, newParts, history } = input;
   const capabilities: ModelCapabilities = model.capabilities;
   const imageById = new Map((input.images ?? []).map((file) => [file.fileId, file]));
 
@@ -83,15 +84,23 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
   if (platformSystemPrompt && platformSystemPrompt.trim().length > 0) {
     systemParts.push(platformSystemPrompt.trim());
   }
+  if (skillPrompt && skillPrompt.trim().length > 0) {
+    systemParts.push(skillPrompt.trim());
+  }
   if (systemAddendum) {
     systemParts.push(systemAddendum);
   }
   const systemPrompt = systemParts.length > 0 ? systemParts.join('\n\n') : undefined;
-
-  const systemTokens = systemPrompt ? estimateTextTokens(systemPrompt) : 0;
+  const systemSupported = capabilities.systemPrompt !== false;
+  const requestParts: readonly NormalizedPart[] =
+    systemPrompt !== undefined && !systemSupported
+      ? [{ type: 'text', text: `${systemPrompt}\n\n` }, ...newParts]
+      : newParts;
+  const systemTokens =
+    systemPrompt !== undefined && systemSupported ? estimateTextTokens(systemPrompt) : 0;
 
   let newUserTokens = 8;
-  for (const part of newParts) {
+  for (const part of requestParts) {
     if (part.type === 'text') {
       newUserTokens += estimateTextTokens(part.text);
     } else {
@@ -285,7 +294,7 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
 
   const normalizedMessages: NormalizedMessage[] = [
     ...selectedHistory,
-    { role: 'user', parts: newParts },
+    { role: 'user', parts: requestParts },
   ];
   const estimatedTokens = systemTokens + newUserTokens + (historyBudget - budgetRemaining);
 
@@ -302,7 +311,7 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
     generationId: input.generationId,
     model,
     provider,
-    ...(systemPrompt !== undefined ? { system: systemPrompt } : {}),
+    ...(systemPrompt !== undefined && systemSupported ? { system: systemPrompt } : {}),
     messages: normalizedMessages,
     maxOutputTokens,
     responseModalities:

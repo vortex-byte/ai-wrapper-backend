@@ -39,6 +39,9 @@ import type { SettingsService } from './settings/application/settings-service.ts
 import { createSettingsService } from './settings/application/settings-service.ts';
 import { DrizzleSettingsRepository } from './settings/infrastructure/drizzle-settings-repository.ts';
 import { createCachedSettingsReader } from './settings/application/cached-settings-reader.ts';
+import type { SkillService } from './skills/application/skill-service.ts';
+import { createSkillService } from './skills/application/skill-service.ts';
+import { DrizzleSkillRepository } from './skills/infrastructure/drizzle-skill-repository.ts';
 import { createSessionPoliciesProvider } from './auth/application/security-settings.ts';
 import { DEFAULT_SETTINGS, KNOWN_SETTINGS, TitleGenerationConfigSchema } from './settings/domain/settings.ts';
 import { AppError } from './errors.ts';
@@ -122,6 +125,7 @@ export interface Services {
   readonly conversations: ConversationService;
   readonly conversationRepository: ConversationRepository;
   readonly settings: SettingsService;
+  readonly skills: SkillService;
   readonly send: SendService;
   readonly clientMessages: ClientMessageService;
   readonly generationRepository: GenerationRepository;
@@ -191,6 +195,12 @@ export function createServices(config: Config): Services {
     source: settings,
     clock: systemClock,
     ttlMs: 30_000,
+  });
+  const skills = createSkillService({
+    repository: new DrizzleSkillRepository(),
+    audit,
+    clock: systemClock,
+    idGen: uuidv7Generator,
   });
   const quotaTimezoneProvider = async (): Promise<string> =>
     (await settingsLookup.get<string>(KNOWN_SETTINGS.quotaTimezone))?.value ??
@@ -331,6 +341,7 @@ export function createServices(config: Config): Services {
     attachmentRepo: attachmentRepository,
     finalizer,
     settings,
+    skills,
     jobQueue,
   });
 
@@ -458,6 +469,7 @@ export function createServices(config: Config): Services {
     conversations,
     conversationRepository,
     settings,
+    skills,
     send,
     clientMessages,
     generationRepository,

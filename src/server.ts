@@ -30,7 +30,6 @@ function boot(): void {
       port: config.PORT,
       fetch: app.fetch,
       idleTimeout: 120,
-      // Bounds memory for one multipart upload; above the 30 MiB attachment cap by design.
       maxRequestBodySize: config.MAX_REQUEST_BODY_BYTES,
     });
 
@@ -47,7 +46,6 @@ function boot(): void {
     logger.info({ role: config.ROLE, env: config.NODE_ENV }, 'worker started');
   }
 
-  /** Graceful shutdown: fails readiness, drains active work, and releases resources. */
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
@@ -55,8 +53,6 @@ function boot(): void {
 
     setShuttingDown(true);
     services.orchestrator.isDraining = true;
-    // Stop claiming new jobs immediately so a long lane cannot extend the drain window;
-    // the in-flight poll cycle (at most one title job) is awaited in the worker block below.
     void services.jobRunner.stop();
     void services.titleJobRunner.stop();
 

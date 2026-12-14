@@ -1,7 +1,21 @@
 import type { ModelRuntimeConfig, NormalizedChatRequest } from '@/providers/domain/capabilities.ts';
-import { resolveDialect, type ProviderDialect } from '@/providers/domain/dialect.ts';
+import {
+  isFirstPartyProvider,
+  resolveDialect,
+  type ProviderDialect,
+} from '@/providers/domain/dialect.ts';
+import { createHash } from 'node:crypto';
 import { isAllowedReasoningEffort, resolveReasoningEffort } from '../config.ts';
 import type { FinishReason, OpenAIContentPart, OpenAIMessage } from '../types.ts';
+
+function promptCacheKey(req: NormalizedChatRequest): string | undefined {
+  if (!isFirstPartyProvider(req.provider)) return undefined;
+  if (req.system === undefined || req.system.trim().length === 0) return undefined;
+  return createHash('sha256')
+    .update(`${req.model.apiModelId}\n${req.system}`)
+    .digest('hex')
+    .slice(0, 32);
+}
 
 export function supportsSamplingParams(model: ModelRuntimeConfig, effort?: unknown): boolean {
   const override = model.config['supportsSamplingParams'];
@@ -44,12 +58,14 @@ export function buildRequest(
 ): Record<string, unknown> {
   const reasoningEffort = resolveReasoningEffort(req);
   const sampling = supportsSamplingParams(req.model, reasoningEffort);
+  const cacheKey = strict ? undefined : promptCacheKey(req);
 
   return {
     model: req.model.apiModelId,
     messages,
     [dialect.chatPayload.maxTokens]: req.maxOutputTokens,
     stream: true,
+    ...(cacheKey !== undefined ? { prompt_cache_key: cacheKey } : {}),
     ...(!strict && dialect.chatPayload.sendStreamUsageOption
       ? { stream_options: { include_usage: true } }
       : {}),

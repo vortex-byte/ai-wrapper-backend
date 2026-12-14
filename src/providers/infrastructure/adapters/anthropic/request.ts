@@ -211,7 +211,9 @@ export function isPromptCachingEnabled(req: NormalizedChatRequest): boolean {
   if (req.model.config['promptCaching'] === false) return false;
   if (req.provider.config['promptCaching'] === false) return false;
   if (!resolveDialect(req.provider).promptCaching) return false;
-  return req.model.capabilities.promptCaching?.supported === true;
+  const declared = req.model.capabilities.promptCaching;
+  if (declared !== undefined && declared !== null) return declared.supported;
+  return true;
 }
 
 export function toProviderRequest(

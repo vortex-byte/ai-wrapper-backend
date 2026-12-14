@@ -1259,9 +1259,10 @@ describe('AnthropicAdapter (Unit)', () => {
     });
   });
 
-  it('includes cache_control when model declares promptCaching capability', () => {
+  it('enables automatic caching when the model declares promptCaching', () => {
     const adapter = new AnthropicAdapter();
     const req = makeAnthropicRequest({
+      system: 'You are a test assistant.',
       model: {
         ...makeAnthropicRequest().model,
         capabilities: {
@@ -1271,15 +1272,36 @@ describe('AnthropicAdapter (Unit)', () => {
       },
     });
     const params = adapter.toProviderRequest(req) as {
+      system?: unknown;
+      cache_control?: { type: string };
+    };
+
+    expect(params.cache_control).toEqual({ type: 'ephemeral' });
+    expect(params.system).toBe('You are a test assistant.');
+  });
+
+  it('inherits dialect support when the model omits the promptCaching capability', () => {
+    const adapter = new AnthropicAdapter();
+    const req = makeAnthropicRequest({ system: 'You are a test assistant.' });
+    const params = adapter.toProviderRequest(req) as {
       cache_control?: { type: string };
     };
 
     expect(params.cache_control).toEqual({ type: 'ephemeral' });
   });
 
-  it('omits cache_control when model does not declare promptCaching capability', () => {
+  it('omits automatic caching when the capability declares supported: false', () => {
     const adapter = new AnthropicAdapter();
-    const req = makeAnthropicRequest();
+    const req = makeAnthropicRequest({
+      system: 'You are a test assistant.',
+      model: {
+        ...makeAnthropicRequest().model,
+        capabilities: {
+          ...makeAnthropicRequest().model.capabilities,
+          promptCaching: { supported: false },
+        },
+      },
+    });
     const params = adapter.toProviderRequest(req) as {
       cache_control?: { type: string };
     };
@@ -1287,10 +1309,11 @@ describe('AnthropicAdapter (Unit)', () => {
     expect(params.cache_control).toBeUndefined();
   });
 
-  it('omits cache_control when model config or provider config explicitly disables promptCaching', () => {
+  it('omits the cache breakpoint when model config or provider config disables promptCaching', () => {
     const adapter = new AnthropicAdapter();
 
     const modelDisabledReq = makeAnthropicRequest({
+      system: 'You are a test assistant.',
       model: {
         ...makeAnthropicRequest().model,
         config: { promptCaching: false },
@@ -1301,11 +1324,12 @@ describe('AnthropicAdapter (Unit)', () => {
       },
     });
     const modelParams = adapter.toProviderRequest(modelDisabledReq) as {
-      cache_control?: { type: string };
+      cache_control?: unknown;
     };
     expect(modelParams.cache_control).toBeUndefined();
 
     const providerDisabledReq = makeAnthropicRequest({
+      system: 'You are a test assistant.',
       provider: {
         ...makeAnthropicRequest().provider,
         config: { promptCaching: false },
@@ -1319,7 +1343,7 @@ describe('AnthropicAdapter (Unit)', () => {
       },
     });
     const providerParams = adapter.toProviderRequest(providerDisabledReq) as {
-      cache_control?: { type: string };
+      cache_control?: unknown;
     };
     expect(providerParams.cache_control).toBeUndefined();
   });

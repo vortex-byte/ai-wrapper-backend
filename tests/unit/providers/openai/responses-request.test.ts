@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
   buildResponsesRequest,
   compactionConfig,
@@ -149,5 +150,20 @@ describe('responses/request — payload', () => {
   it('sends safety_identifier from user metadata', async () => {
     const params = await buildResponsesRequest(makeOpenAIRequest());
     expect(params['safety_identifier']).toBe('hash-1');
+  });
+
+  it('sends a prompt_cache_key derived from the stable instructions', async () => {
+    const params = await buildResponsesRequest(
+      makeOpenAIRequest({ system: 'Stable instructions.' }),
+    );
+    const expected = createHash('sha256')
+      .update('gpt-4o\nStable instructions.')
+      .digest('hex')
+      .slice(0, 32);
+
+    expect(params['prompt_cache_key']).toBe(expected);
+    expect(await buildResponsesRequest(makeOpenAIRequest())).not.toHaveProperty(
+      'prompt_cache_key',
+    );
   });
 });

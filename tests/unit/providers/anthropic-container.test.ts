@@ -84,13 +84,25 @@ async function collect(iterable: AsyncIterable<GenerationEvent>): Promise<Genera
   return out;
 }
 
+function systemText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((block) =>
+        typeof block === 'object' && block !== null && 'text' in block ? String(block.text) : '',
+      )
+      .join('');
+  }
+  return '';
+}
+
 describe('AnthropicAdapter — container & skills request shaping', () => {
   it('leaves the request untouched when no container is requested', () => {
     const adapter = new AnthropicAdapter(() => scriptedClient([textStream]).client);
     const params = adapter.toProviderRequest(request()) as Record<string, unknown>;
     expect(params['tools']).toBeUndefined();
     expect(params['container']).toBeUndefined();
-    expect(params['system']).toBe('You are helpful.');
+    expect(systemText(params['system'])).toBe('You are helpful.');
   });
 
   it('attaches the code-execution tool, skills and the $OUTPUT_DIR addendum', () => {
@@ -106,8 +118,8 @@ describe('AnthropicAdapter — container & skills request shaping', () => {
         { type: 'anthropic', skill_id: 'docx', version: 'latest' },
       ],
     });
-    expect(String(params['system'])).toContain('$OUTPUT_DIR');
-    expect(String(params['system'])).toContain('You are helpful.');
+    expect(systemText(params['system'])).toContain('$OUTPUT_DIR');
+    expect(systemText(params['system'])).toContain('You are helpful.');
   });
 
   it('reuses a container id for multi-turn continuity', () => {

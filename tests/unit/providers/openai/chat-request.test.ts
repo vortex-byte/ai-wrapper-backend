@@ -1,10 +1,41 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { OpenAIAdapter } from '@/providers/infrastructure/adapters/openai/adapter.ts';
 import { buildMessages, buildRequest } from '@/providers/infrastructure/adapters/openai/chat/request.ts';
 import type { ResolvedFile } from '@/providers/domain/pal.ts';
 import { makeOpenAIRequest, mockChatClient, openAIModel } from './fixtures.ts';
 
 describe('chat/request — request shape', () => {
+  it('sends a stable prompt_cache_key for a first-party system prefix', () => {
+    const req = makeOpenAIRequest({ system: 'Stable instructions.' });
+    const expected = createHash('sha256')
+      .update('gpt-4o\nStable instructions.')
+      .digest('hex')
+      .slice(0, 32);
+
+    const first = buildRequest(req, buildMessages(req)) as Record<string, unknown>;
+    const second = buildRequest(req, buildMessages(req)) as Record<string, unknown>;
+
+    expect(first['prompt_cache_key']).toBe(expected);
+    expect(second['prompt_cache_key']).toBe(expected);
+  });
+
+  it('omits prompt_cache_key for compatible endpoints and empty prefixes', () => {
+    const compat = makeOpenAIRequest({
+      system: 'Stable instructions.',
+      provider: {
+        ...makeOpenAIRequest().provider,
+        baseUrl: 'https://llm.internal.example/v1',
+      },
+    });
+    const compatParams = buildRequest(compat, buildMessages(compat)) as Record<string, unknown>;
+    expect(compatParams['prompt_cache_key']).toBeUndefined();
+
+    const noSystem = makeOpenAIRequest({ system: '' });
+    const bareParams = buildRequest(noSystem, buildMessages(noSystem)) as Record<string, unknown>;
+    expect(bareParams['prompt_cache_key']).toBeUndefined();
+  });
+
   it('keeps the synchronous request text-only (media is resolved by execute)', () => {
     const unreadable: ResolvedFile = {
       fileId: 'f-unreadable',

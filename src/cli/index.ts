@@ -3,7 +3,7 @@ import { parseBootstrapAdminArgs, runBootstrapAdmin } from './bootstrap-admin.ts
 import { ConfigError } from '../config/index.ts';
 import { closePool } from '../db/index.ts';
 import { getMigrationState } from '../db/migrations.ts';
-import { runMigrations } from '../db/migrate.ts';
+import { runMigrations, resetAndMigrate } from '../db/migrate.ts';
 import { runExampleSeed } from '../db/seed.ts';
 import { useMigrationDatabaseUrl } from './migration-env.ts';
 import { runLiveSmoke } from './smoke-live.ts';
@@ -13,6 +13,7 @@ const USAGE = `Usage: bun run cli <command> [options]
 Commands:
   migrate                      Apply pending SQL migrations (advisory-locked, forward-only)
   migrate:check                Verify the schema is current (read-only; non-zero exit when not)
+  migrate:fresh --yes          Drop the public schema and replay every migration (never in production)
   seed-example                 Insert documented example providers/models (never in production)
   bootstrap-admin --email <e>  Provision first admin user with a temporary password
   smoke-live --provider <key> Run a small live streaming smoke test
@@ -39,6 +40,7 @@ async function main(argv: string[]): Promise<number> {
       if (state.drifted.length > 0) {
         console.error(`Migration checksum drift (forward-only — never edit an applied file):`);
         for (const filename of state.drifted) console.error(`  ✗ ${filename}`);
+        console.error('On a disposable database, `bun run db:migrate:fresh -- --yes` rebuilds it.');
         return 1;
       }
       if (state.pending.length > 0) {
@@ -48,6 +50,23 @@ async function main(argv: string[]): Promise<number> {
         return 1;
       }
       console.log(`Schema is current (${state.appliedCount} migration(s) applied).`);
+      return 0;
+    }
+    case 'migrate:fresh': {
+      useMigrationDatabaseUrl();
+      if (process.env.NODE_ENV === 'production') {
+        console.error('Refusing to drop the schema while NODE_ENV=production.');
+        return 1;
+      }
+      if (!rest.includes('--yes')) {
+        console.error(
+          'migrate:fresh drops the public schema and replays every migration. Re-run with --yes.',
+        );
+        return 1;
+      }
+      const result = await resetAndMigrate();
+      console.log(`Replayed ${result.applied.length} migration(s) on an empty schema.`);
+      for (const filename of result.applied) console.log(`  ✓ ${filename}`);
       return 0;
     }
     case 'bootstrap-admin': {

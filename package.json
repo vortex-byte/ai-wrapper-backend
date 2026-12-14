@@ -24,6 +24,7 @@
     "verify": "bun run typecheck && bun run lint && bun run depcruise && bun run test",
     "db:migrate": "bun run src/cli/index.ts migrate",
     "db:migrate:check": "bun run src/cli/index.ts migrate:check",
+    "db:migrate:fresh": "bun run src/cli/index.ts migrate:fresh",
     "db:seed:example": "bun run src/cli/index.ts seed-example",
     "cli": "bun run src/cli/index.ts"
   },

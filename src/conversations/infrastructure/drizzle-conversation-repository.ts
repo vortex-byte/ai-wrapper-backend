@@ -19,6 +19,7 @@ import type {
   ListConversationsQuery,
   ListMessagesQuery,
   PurgeableAttachmentRef,
+  SetCompactionSummaryInput,
 } from '../ports/conversation-repository.ts';
 
 const conversationColumns = {
@@ -27,6 +28,9 @@ const conversationColumns = {
   modelId: conversations.modelId,
   title: conversations.title,
   messageCount: conversations.messageCount,
+  summary: conversations.summary,
+  summaryThroughSeq: conversations.summaryThroughSeq,
+  summaryUpdatedAt: conversations.summaryUpdatedAt,
   lastMessageAt: conversations.lastMessageAt,
   createdAt: conversations.createdAt,
   updatedAt: conversations.updatedAt,
@@ -83,6 +87,9 @@ interface ConversationRow {
   title: string;
   titleGenerationPending?: boolean;
   messageCount: number;
+  summary: string | null;
+  summaryThroughSeq: number | null;
+  summaryUpdatedAt: Date | null;
   lastMessageAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -131,6 +138,15 @@ function toConversation(row: ConversationRow): Conversation {
     title: row.title,
     titleGenerationPending: row.titleGenerationPending ?? false,
     messageCount: row.messageCount,
+    ...(row.summary !== null && row.summaryThroughSeq !== null && row.summaryUpdatedAt !== null
+      ? {
+          compaction: {
+            summary: row.summary,
+            throughSeq: Number(row.summaryThroughSeq),
+            updatedAt: row.summaryUpdatedAt,
+          },
+        }
+      : {}),
     lastMessageAt: row.lastMessageAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -331,6 +347,47 @@ export class DrizzleConversationRepository implements ConversationRepository {
           isNull(conversations.deletedAt),
         ),
       );
+  }
+
+  async setCompactionSummary(
+    input: SetCompactionSummaryInput,
+    tx?: TransactionContext,
+  ): Promise<boolean> {
+    const rows = await runDb(tx)
+      .update(conversations)
+      .set({
+        summary: input.summary,
+        summaryThroughSeq: input.throughSeq,
+        summaryUpdatedAt: input.updatedAt,
+        updatedAt: input.updatedAt,
+      })
+      .where(
+        and(
+          eq(conversations.id, input.conversationId),
+          isNull(conversations.deletedAt),
+          or(
+            isNull(conversations.summaryThroughSeq),
+            lt(conversations.summaryThroughSeq, input.throughSeq),
+          ),
+        ),
+      )
+      .returning({ id: conversations.id });
+    return rows.length > 0;
+  }
+
+  async clearCompactionSummary(
+    conversationId: string,
+    tx?: TransactionContext,
+  ): Promise<void> {
+    await runDb(tx)
+      .update(conversations)
+      .set({
+        summary: null,
+        summaryThroughSeq: null,
+        summaryUpdatedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(conversations.id, conversationId), isNull(conversations.deletedAt)));
   }
 
   async insertMessage(message: Message, tx?: TransactionContext): Promise<Message> {

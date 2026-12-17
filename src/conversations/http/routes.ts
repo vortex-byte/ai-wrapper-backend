@@ -225,6 +225,14 @@ async function toWireConversationDetail(conversation: Conversation, registry: Mo
   const model = await registry.getModel(conversation.modelId);
   return {
     ...toWireConversation(conversation),
+    compaction:
+      conversation.compaction === undefined
+        ? null
+        : {
+            summary: conversation.compaction.summary,
+            throughSeq: conversation.compaction.throughSeq,
+            updatedAt: conversation.compaction.updatedAt.toISOString(),
+          },
     updatedAt: conversation.updatedAt.toISOString(),
     modelLocked: conversation.messageCount > 0,
     model: model === null ? null : toWireModel(model),

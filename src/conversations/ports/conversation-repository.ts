@@ -22,6 +22,13 @@ export interface CreateConversationInput {
   readonly title: string;
 }
 
+export interface SetCompactionSummaryInput {
+  readonly conversationId: string;
+  readonly summary: string;
+  readonly throughSeq: number;
+  readonly updatedAt: Date;
+}
+
 export interface ListMessagesQuery {
   readonly conversationId: string;
   readonly limit: number;
@@ -72,6 +79,11 @@ export interface ConversationRepository {
 
   /** Bump the title only when it is still the default (first-message auto-title). */
   setTitleIfDefault(id: string, title: string, tx?: TransactionContext): Promise<void>;
+
+  /** Moves the server summary checkpoint forward; `false` when the stored one is at or past it. */
+  setCompactionSummary(input: SetCompactionSummaryInput, tx?: TransactionContext): Promise<boolean>;
+
+  clearCompactionSummary(conversationId: string, tx?: TransactionContext): Promise<void>;
 
   /** Single-turn sequence allocator (e.g. for retrying an assistant message). */
   allocateSeq(

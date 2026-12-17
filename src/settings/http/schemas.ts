@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AttachmentsConfigSchema,
+  CompactionConfigSchema,
   ImageGenerationConfigSchema,
   QuotaTimezoneSchema,
   SecurityConfigSchema,
@@ -16,6 +17,7 @@ export const UpdatePlatformSettingsBodySchema = z
     security: SecurityConfigSchema.optional(),
     imageGeneration: ImageGenerationConfigSchema.optional(),
     titleGeneration: TitleGenerationConfigSchema.optional(),
+    compaction: CompactionConfigSchema.optional(),
   })
   .refine(
     (data) =>
@@ -24,7 +26,8 @@ export const UpdatePlatformSettingsBodySchema = z
       data.attachments !== undefined ||
       data.security !== undefined ||
       data.imageGeneration !== undefined ||
-      data.titleGeneration !== undefined,
+      data.titleGeneration !== undefined ||
+      data.compaction !== undefined,
     { message: 'At least one setting must be provided for update.' },
   );
 

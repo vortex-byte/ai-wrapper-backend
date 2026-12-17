@@ -4,7 +4,7 @@ import type { Config } from '@/config/index.ts';
 import { AppError, isUniqueViolationOf } from '@/errors.ts';
 import { estimateTextTokens } from '@/estimation.ts';
 import { withTransaction } from '@/db/tx.ts';
-import { buildContext } from '@/context-builder/context-builder.ts';
+import { buildContext, composeSystemPrompt } from '@/context-builder/context-builder.ts';
 import type { ConversationRepository } from '@/conversations/ports/conversation-repository.ts';
 import type { Message, MessagePart, MessageWithParts } from '@/conversations/domain/conversation.ts';
 import { applyConversationTitle } from './conversation-title.ts';
@@ -43,6 +43,12 @@ import { canGenerateImages, conversationCapable, imageToolSupported } from '@/pr
 import { validatePartsForModel } from '@/providers/domain/capability-validation.ts';
 import type { Finalizer } from './finalizer.ts';
 import { outputFloor } from '../domain/output-intent.ts';
+import type { CompactionService } from './compaction-service.ts';
+import {
+  estimateMessageTokens,
+  loadHistoryForCompaction,
+  type CompactionCheckpoint,
+} from './compaction.ts';
 import {
   parseSkillRefs,
   renderSkillPrompt,
@@ -218,6 +224,7 @@ export interface SendMessageDeps {
   readonly settings?: SettingsService | undefined;
   readonly skills?: SkillService | undefined;
   readonly jobQueue?: JobQueue | undefined;
+  readonly compaction?: CompactionService | undefined;
 }
 
 export type SendPartInput =
@@ -418,6 +425,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
 
       const skills = await resolveSkills(deps, input.options?.skillSlugs);
       const skillPrompt = renderSkillPrompt(skills);
+      const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
       const requestHash = canonicalRequestHash(input.conversationId, input.parts, input.options);
       const newParts: NormalizedPart[] = [
         ...textParts.map((part) => ({
@@ -446,6 +454,35 @@ export function createSendService(deps: SendMessageDeps): SendService {
         throw new AppError('service_busy', undefined, {
           details: { retryAfterSeconds: 5 },
         });
+      }
+
+      let compaction: CompactionCheckpoint | null = conversation.compaction ?? null;
+      if (deps.compaction !== undefined) {
+        const previousThroughSeq = compaction?.throughSeq ?? 0;
+        const compactHistory = await loadHistoryForCompaction(deps.conversations, {
+          conversationId: conversation.id,
+          throughSeq: previousThroughSeq,
+        });
+        if (compactHistory !== null) {
+          const systemPrompt = composeSystemPrompt({
+            ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+            ...(skillPrompt !== undefined ? { skillPrompt } : {}),
+            model: runtime.model,
+            provider: runtime.provider,
+          });
+          const pendingTokens =
+            textParts.reduce((sum, part) => sum + estimateTextTokens(part.text) + 8, 0) +
+            resolvedAttachmentParts.length * 1000;
+          compaction = await deps.compaction.maybeCompact({
+            conversationId: conversation.id,
+            resolved: { model, provider, runtime },
+            history: compactHistory,
+            previous: compaction,
+            systemTokens: estimateTextTokens(systemPrompt),
+            pendingTokens,
+            requestId: input.requestId,
+          });
+        }
       }
 
       const generationId = deps.idGen.uuidv7();
@@ -488,7 +525,6 @@ export function createSendService(deps: SendMessageDeps): SendService {
           { conversationId: conversation.id, limit: 200, before: null },
           tx,
         );
-        const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
         const requestedMaxOutput = clampMaxOutputTokens(
           input.options?.maxOutputTokens,
           model.defaultMaxOutputTokens,
@@ -513,6 +549,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
           ...(skillPrompt !== undefined ? { skillPrompt } : {}),
           newParts,
           history: history.items,
+          ...(compaction !== null ? { compaction } : {}),
           maxOutputTokensOverride: desiredMaxOutput,
           minOutputTokens: Math.min(floor, desiredMaxOutput),
           userIdHash,
@@ -906,6 +943,38 @@ export function createSendService(deps: SendMessageDeps): SendService {
 
       const skills = await resolveSkills(deps, input.options?.skillSlugs);
       const skillPrompt = renderSkillPrompt(skills);
+      const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
+      const staleCompaction =
+        conversation.compaction !== undefined &&
+        userMsgWithParts.message.seq <= conversation.compaction.throughSeq;
+      let compaction: CompactionCheckpoint | null = staleCompaction
+        ? null
+        : (conversation.compaction ?? null);
+      if (!staleCompaction && deps.compaction !== undefined) {
+        const previousThroughSeq = compaction?.throughSeq ?? 0;
+        const compactHistory = await loadHistoryForCompaction(deps.conversations, {
+          conversationId: conversation.id,
+          throughSeq: previousThroughSeq,
+          before: { seq: userMsgWithParts.message.seq },
+        });
+        if (compactHistory !== null) {
+          const systemPrompt = composeSystemPrompt({
+            ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+            ...(skillPrompt !== undefined ? { skillPrompt } : {}),
+            model: runtime.model,
+            provider: runtime.provider,
+          });
+          compaction = await deps.compaction.maybeCompact({
+            conversationId: conversation.id,
+            resolved: { model, provider, runtime },
+            history: compactHistory,
+            previous: compaction,
+            systemTokens: estimateTextTokens(systemPrompt),
+            pendingTokens: estimateMessageTokens(userMsgWithParts),
+            requestId: input.requestId,
+          });
+        }
+      }
       const requestHash = createHash('sha256')
         .update(JSON.stringify({ retryUserMessageId: input.userMessageId, options: input.options }))
         .digest('hex');
@@ -953,7 +1022,9 @@ export function createSendService(deps: SendMessageDeps): SendService {
           },
           tx,
         );
-        const platformSystemPrompt = await readPlatformSystemPrompt(deps.settings);
+        if (staleCompaction) {
+          await deps.conversations.clearCompactionSummary(conversation.id, tx);
+        }
         const requestedMaxOutput = clampMaxOutputTokens(
           input.options?.maxOutputTokens,
           model.defaultMaxOutputTokens,
@@ -981,6 +1052,7 @@ export function createSendService(deps: SendMessageDeps): SendService {
           ...(skillPrompt !== undefined ? { skillPrompt } : {}),
           newParts: userParts,
           history: history.items,
+          ...(compaction !== null ? { compaction } : {}),
           maxOutputTokensOverride: desiredMaxOutput,
           minOutputTokens: Math.min(floor, desiredMaxOutput),
           userIdHash,
@@ -1407,6 +1479,14 @@ export function createSendService(deps: SendMessageDeps): SendService {
           ...(skillPrompt !== undefined ? { skillPrompt } : {}),
           newParts: [{ type: 'text', text: CONTINUE_PROMPT }],
           history: historyItems,
+          ...(conversation.compaction !== undefined
+            ? {
+                compaction: {
+                  summary: conversation.compaction.summary,
+                  throughSeq: conversation.compaction.throughSeq,
+                },
+              }
+            : {}),
           maxOutputTokensOverride: parent.maxOutputTokens,
           minOutputTokens: Math.min(4096, parent.maxOutputTokens),
           userIdHash,

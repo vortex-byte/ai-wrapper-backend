@@ -224,6 +224,9 @@ export const conversations = pgTable('conversations', {
     .references(() => aiModels.id),
   title: text('title').notNull().default('New conversation'),
   messageCount: integer('message_count').notNull().default(0),
+  summary: text('summary'),
+  summaryThroughSeq: bigint('summary_through_seq', { mode: 'number' }),
+  summaryUpdatedAt: timestamptz('summary_updated_at'),
   lastMessageAt: timestamptz('last_message_at'),
   createdAt: timestamptz('created_at')
     .notNull()

@@ -5,6 +5,11 @@ export interface Conversation {
   readonly title: string;
   readonly titleGenerationPending?: boolean;
   readonly messageCount: number;
+  readonly compaction?: {
+    readonly summary: string;
+    readonly throughSeq: number;
+    readonly updatedAt: Date;
+  };
   readonly lastMessageAt: Date | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;

@@ -27,6 +27,7 @@ export {
   conversationCapable,
   imageToolSupported,
 } from './domain/capabilities.ts';
+export { wrapUntrustedDocument } from './domain/untrusted.ts';
 export {
   ModelCapabilitiesSchema,
   PartialModelCapabilitiesSchema,

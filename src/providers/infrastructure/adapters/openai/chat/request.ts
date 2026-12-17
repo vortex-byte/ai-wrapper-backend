@@ -4,6 +4,7 @@ import {
   resolveDialect,
   type ProviderDialect,
 } from '@/providers/domain/dialect.ts';
+import { wrapUntrustedDocument } from '@/providers/domain/untrusted.ts';
 import { createHash } from 'node:crypto';
 import { isAllowedReasoningEffort, resolveReasoningEffort } from '../config.ts';
 import type { FinishReason, OpenAIContentPart, OpenAIMessage } from '../types.ts';
@@ -171,7 +172,7 @@ export async function resolveMediaBlocks(
       if (part.extractedText !== undefined && part.extractedText.length > 0) {
         parts.push({
           type: 'text',
-          text: `<attached_document name="${part.file.name}" untrusted="true">\n${part.extractedText}\n</attached_document>`,
+          text: wrapUntrustedDocument(part.file.name, part.extractedText),
         });
       }
     }

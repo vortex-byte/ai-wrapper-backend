@@ -51,6 +51,7 @@ export interface UsageWindowInput {
   readonly from?: string | undefined;
   readonly to?: string | undefined;
   readonly divisionId?: string | undefined;
+  readonly groupBy?: 'user' | 'division' | undefined;
   readonly sections?: readonly UsageReportSection[] | undefined;
   readonly page?: number | undefined;
   readonly limit?: number | undefined;
@@ -291,6 +292,12 @@ function parseDate(raw: string | undefined): Date | undefined {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
 
+function requestedSections(input: UsageWindowInput): readonly UsageReportSection[] {
+  if (input.sections !== undefined) return input.sections;
+  if (input.groupBy === undefined) return USAGE_REPORT_SECTIONS;
+  return [input.groupBy === 'division' ? 'byDivision' : 'byUser'];
+}
+
 export class ReportingService {
   private readonly repository: ReportingRepository;
   private readonly now: () => Date;
@@ -349,7 +356,7 @@ export class ReportingService {
   async usageReport(input: UsageWindowInput): Promise<UsageReportResult> {
     const { from, to } = this.range(input.from, input.to);
     const divisionId = input.divisionId;
-    const wanted = new Set<UsageReportSection>(input.sections ?? USAGE_REPORT_SECTIONS);
+    const wanted = new Set<UsageReportSection>(requestedSections(input));
     const wants = (section: UsageReportSection) => wanted.has(section);
 
     const table = wants('byDivision')

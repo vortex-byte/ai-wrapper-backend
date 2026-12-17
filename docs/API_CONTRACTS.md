@@ -1607,6 +1607,7 @@ only read its own division).
 | `from` | string (ISO-8601 date / timestamp) | No | Window start (default: 30 days before `to`). |
 | `to` | string (ISO-8601 date / timestamp) | No | Window end (default: now). |
 | `divisionId` | string (UUIDv7) | No | Scope every section to one division. |
+| `groupBy` | string (`user` \| `division`) | No | Legacy alias for `sections=byUser` / `sections=byDivision`. Ignored when `sections` is present; other values are rejected with `400`. |
 | `sections` | string (comma-separated) | No | Any of `summary`, `recent`, `breakdown`, `timeseries`, `models`, `byDivision`, `byUser` (default: all). Unknown values are rejected with `400`. |
 | `page` | integer (≥ 1) | No | 1-based page of the table section (default `1`). |
 | `limit` | integer (1–100) | No | Page size of the table section (default `10`). |

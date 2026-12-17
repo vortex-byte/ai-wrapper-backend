@@ -1,5 +1,6 @@
 import type { NormalizedChatRequest } from '@/providers/domain/capabilities.ts';
 import { imageToolSupported } from '@/providers/domain/capabilities.ts';
+import { wrapUntrustedDocument } from '@/providers/domain/untrusted.ts';
 import {
   CURATED_SKILL_IDS,
   IMAGE_GENERATION_OPTION_KEYS,
@@ -127,7 +128,7 @@ async function buildResponsesInput(req: NormalizedChatRequest): Promise<unknown[
         if (part.extractedText !== undefined && part.extractedText.length > 0) {
           content.push({
             type: 'input_text',
-            text: `<attached_document name="${part.file.name}" untrusted="true">\n${part.extractedText}\n</attached_document>`,
+            text: wrapUntrustedDocument(part.file.name, part.extractedText),
           });
           continue;
         }

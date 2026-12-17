@@ -1,4 +1,5 @@
 import type { NormalizedChatRequest } from '@/providers/domain/capabilities.ts';
+import { wrapUntrustedDocument } from '@/providers/domain/untrusted.ts';
 import { resolveDialect } from '@/providers/domain/dialect.ts';
 import type { OutgoingBlock } from './types.ts';
 
@@ -37,7 +38,7 @@ export async function resolveMediaBlocks(req: NormalizedChatRequest): Promise<Ou
       if (part.extractedText !== undefined && part.extractedText.length > 0) {
         blocks.push({
           type: 'text',
-          text: `<attached_document name="${part.file.name}" untrusted="true">\n${part.extractedText}\n</attached_document>`,
+          text: wrapUntrustedDocument(part.file.name, part.extractedText),
         });
       }
     }

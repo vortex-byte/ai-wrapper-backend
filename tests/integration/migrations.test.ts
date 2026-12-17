@@ -75,6 +75,48 @@ describe('migration baseline', () => {
     expect(rows[0]?.value).toBe('Asia/Jakarta');
   });
 
+  it('reconciles legacy renumbered migrations and applies pending ones', async () => {
+    const pool = getPool();
+    await pool.query(
+      `ALTER TABLE conversations
+         DROP COLUMN IF EXISTS summary,
+         DROP COLUMN IF EXISTS summary_through_seq,
+         DROP COLUMN IF EXISTS summary_updated_at`,
+    );
+    await pool.query(`DELETE FROM schema_migrations WHERE version >= '0027'`);
+    await pool.query(
+      `INSERT INTO schema_migrations (version, name, checksum) VALUES
+         ('0027', 'generation_jobs_active_status_idx', 'a5ebfdd6f59c160ed094cdc06898fe29f7b367a87639a0bc577de2218798e285'),
+         ('0028', 'output_budget', '8adbb23d8c907937d197cf403c2333044407fd86c40eb81dec5a2ec050a305e0'),
+         ('0029', 'output_limits', 'f2702aee26195c0b68c6cc049ea9b9b58394e7d497a0b511d27b3c662c6d9cad'),
+         ('0030', 'skills', '249a9ad0354d3c8e8fb121006a1fd2910bda82523c2c71a855713036f766207c'),
+         ('0031', 'drop_skills_version', '09365612d5619f5f587c98136b3ad49357c820685e203bc2cec15922a2ff00e7')`,
+    );
+
+    const before = await getMigrationState();
+    expect(before.drifted).toEqual([]);
+    expect(before.pending).toEqual([
+      '0027_local_conversation_summary.sql',
+      '0028_local_summary_length.sql',
+      '0034_context_compaction_summary.sql',
+    ]);
+
+    const result = await runMigrations();
+    expect(result.applied).toEqual([
+      '0027_local_conversation_summary.sql',
+      '0028_local_summary_length.sql',
+      '0034_context_compaction_summary.sql',
+    ]);
+    const after = await getMigrationState();
+    expect(after.drifted).toEqual([]);
+    expect(after.pending).toEqual([]);
+    expect(after.ready).toBe(true);
+    const row = await pool.query<{ name: string }>(
+      `SELECT name FROM schema_migrations WHERE version = '0029'`,
+    );
+    expect(row.rows[0]?.name).toBe('generation_jobs_active_status_idx');
+  });
+
   describe('conversation model lock', () => {
     /** Resets database state between tests to prevent fixture leakage. */
     afterEach(async () => {

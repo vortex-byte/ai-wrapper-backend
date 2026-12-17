@@ -1,6 +1,8 @@
 import type { PoolClient } from 'pg';
 import { getLogger } from '../observability/logger.ts';
 import {
+  isLegacyChecksumAccepted,
+  isLegacyRenumberedRow,
   listMigrations,
   loadApplied,
   MIGRATIONS_TABLE,
@@ -92,6 +94,61 @@ async function withLockedClient<T>(fn: (client: PoolClient) => Promise<T>): Prom
   }
 }
 
+async function reconcileLegacyMigrations(
+  client: PoolClient,
+  migrations: readonly MigrationFile[],
+  applied: Map<string, { version: string; name: string; checksum: string }>,
+): Promise<void> {
+  const logger = getLogger();
+  await client.query('BEGIN');
+  try {
+    for (const migration of [...migrations].reverse()) {
+      const exact = applied.get(migration.version);
+      if (exact !== undefined && exact.name === migration.name) {
+        if (exact.checksum !== migration.checksum && isLegacyChecksumAccepted(migration, exact)) {
+          await client.query(
+            `UPDATE ${MIGRATIONS_TABLE} SET checksum = $1
+              WHERE version = $2 AND name = $3 AND checksum = $4`,
+            [migration.checksum, exact.version, exact.name, exact.checksum],
+          );
+          applied.set(migration.version, { ...exact, checksum: migration.checksum });
+          logger.info(
+            { migration: migration.filename },
+            'migration checksum upgraded from legacy file content',
+          );
+        }
+        continue;
+      }
+      const legacyRows = [...applied.values()].filter((row) =>
+        isLegacyRenumberedRow(migration, row),
+      );
+      for (const row of legacyRows) {
+        if (applied.has(migration.version)) break;
+        await client.query(
+          `UPDATE ${MIGRATIONS_TABLE}
+              SET version = $1, name = $2, checksum = $3
+            WHERE version = $4 AND name = $5 AND checksum = $6`,
+          [migration.version, migration.name, migration.checksum, row.version, row.name, row.checksum],
+        );
+        applied.delete(row.version);
+        applied.set(migration.version, {
+          version: migration.version,
+          name: migration.name,
+          checksum: migration.checksum,
+        });
+        logger.info(
+          { migration: migration.filename, from: row.version, to: migration.version },
+          'migration version reconciled',
+        );
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
 /** Applies pending forward-only migrations under PostgreSQL advisory lock. */
 export async function runMigrations(dir?: string): Promise<MigrationRunResult> {
   const migrations = await listMigrations(dir);
@@ -99,6 +156,7 @@ export async function runMigrations(dir?: string): Promise<MigrationRunResult> {
   return withLockedClient(async (client) => {
     await ensureMigrationsTable(client);
     const applied = await loadApplied(client);
+    await reconcileLegacyMigrations(client, migrations, applied);
     assertNoDrift(migrations, applied);
     return applyPending(client, migrations, applied);
   });

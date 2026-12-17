@@ -13,6 +13,7 @@ import { parseJsonBody } from '@/http/validate.ts';
 import type { ModelRegistry } from '@/providers/ports/model-registry.ts';
 import type { RegistryRepository } from '@/providers/ports/registry-repository.ts';
 import { validateImageGenerationConfig } from '@/providers/application/image-generation-config.ts';
+import { validateCompactionSummaryConfig } from '@/providers/application/compaction-summary-config.ts';
 import {
   listTitleGenerationOptions,
 } from '@/providers/application/title-generation-config.ts';
@@ -26,6 +27,7 @@ import {
   DEFAULT_SETTINGS,
   KNOWN_SETTINGS,
   type AttachmentsConfig,
+  type CompactionConfig,
   type ImageGenerationConfig,
   type SecurityConfig,
   type TitleGenerationConfig,
@@ -67,6 +69,13 @@ export function settingsRoutes(deps: SettingsRoutesDeps): Hono<AppEnv> {
     if (!caller) throw new AppError('unauthenticated');
     const body = await parseJsonBody(c, UpdatePlatformSettingsBodySchema);
     const meta = requestMeta(c, clientIp(c, config));
+
+    if (body.compaction !== undefined) {
+      const problem = await validateCompactionSummaryConfig(deps.registry, body.compaction);
+      if (problem !== null) {
+        throw new AppError('invalid_request', problem);
+      }
+    }
 
     if (body.systemPrompt !== undefined) {
       await settings.set({
@@ -127,6 +136,15 @@ export function settingsRoutes(deps: SettingsRoutesDeps): Hono<AppEnv> {
       });
     }
 
+    if (body.compaction !== undefined) {
+      await settings.set({
+        key: KNOWN_SETTINGS.compaction,
+        value: body.compaction,
+        actorUserId: caller.user.id,
+        meta,
+      });
+    }
+
     const data = await buildSettingsView(settings, deps.registry);
     return c.json(ok(data, 'Platform settings updated.'));
   });
@@ -142,6 +160,7 @@ async function buildSettingsView(settings: SettingsService, registry: ModelRegis
     securitySetting,
     imageGenerationSetting,
     titleGenerationSetting,
+    compactionSetting,
   ] = await Promise.all([
     settings.get<string>(KNOWN_SETTINGS.systemPrompt),
     settings.get<string>(KNOWN_SETTINGS.quotaTimezone),
@@ -149,6 +168,7 @@ async function buildSettingsView(settings: SettingsService, registry: ModelRegis
     settings.get<SecurityConfig>(KNOWN_SETTINGS.security),
     settings.get<ImageGenerationConfig>(KNOWN_SETTINGS.imageGeneration),
     settings.get<TitleGenerationConfig>(KNOWN_SETTINGS.titleGeneration),
+    settings.get<CompactionConfig>(KNOWN_SETTINGS.compaction),
   ]);
 
   const titleGenerationOptions = await listTitleGenerationOptions(registry);
@@ -191,6 +211,14 @@ async function buildSettingsView(settings: SettingsService, registry: ModelRegis
       version: titleGenerationSetting?.version ?? 0,
       updatedAt: titleGenerationSetting?.updatedAt.toISOString() ?? null,
       updatedBy: titleGenerationSetting?.updatedBy ?? null,
+    },
+    compaction: {
+      value: compactionSetting?.value ?? DEFAULT_SETTINGS.compaction,
+      providers: titleGenerationOptions.providers,
+      models: titleGenerationOptions.models,
+      version: compactionSetting?.version ?? 0,
+      updatedAt: compactionSetting?.updatedAt.toISOString() ?? null,
+      updatedBy: compactionSetting?.updatedBy ?? null,
     },
   };
 }

@@ -276,6 +276,16 @@ export function conversationRoutes(deps: ConversationRoutesDeps): Hono<AppEnv> {
     return c.json(ok(result.payload, 'Local compaction saved.'), 200);
   });
 
+  routes.delete('/conversations/:id/local-compaction', generationLimit, async (c) => {
+    const caller = c.get('auth');
+    if (!caller) throw new AppError('unauthenticated');
+    await clientMessages.clearLocalCompaction({
+      userId: caller.user.id,
+      conversationId: c.req.param('id'),
+    });
+    return c.json(ok(null, 'Local compaction cleared.'), 200);
+  });
+
   routes.post('/conversations/:id/title/local', generationLimit, async (c) => {
     const caller = c.get('auth');
     if (!caller) throw new AppError('unauthenticated');
@@ -309,6 +319,14 @@ async function toWireConversationDetail(conversation: Conversation, registry: Mo
   return {
     ...toWireConversation(conversation),
     localCompaction: conversation.localCompaction ?? null,
+    compaction:
+      conversation.compaction === undefined
+        ? null
+        : {
+            summary: conversation.compaction.summary,
+            throughSeq: conversation.compaction.throughSeq,
+            updatedAt: conversation.compaction.updatedAt.toISOString(),
+          },
     updatedAt: conversation.updatedAt.toISOString(),
     modelLocked: conversation.messageCount > 0,
     model: model === null ? null : toWireModel(model),

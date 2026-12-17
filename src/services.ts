@@ -30,6 +30,7 @@ import { createRegistryAdminService } from './providers/application/registry-adm
 import { createConfiguredImageModelLookup } from './providers/application/configured-image-model-lookup.ts';
 import { createTitleGenerationUsageLookup } from './providers/application/configured-title-model-lookup.ts';
 import { createTitleGenerator } from './providers/application/title-generator.ts';
+import { createCompactionSummarizer } from './providers/application/compaction-summarizer.ts';
 
 import type { ConversationService } from './conversations/application/conversation-service.ts';
 import { createConversationService } from './conversations/application/conversation-service.ts';
@@ -102,6 +103,7 @@ import { createUsageRollupHandler } from './jobs/application/handlers/usage-roll
 import { createPrecreatePeriodsHandler } from './jobs/application/handlers/precreate-periods-handler.ts';
 import { createConversationTitleHandler } from './jobs/application/handlers/conversation-title-handler.ts';
 import type { ConversationTitleJobPayload } from './jobs/application/handlers/conversation-title-handler.ts';
+import { createCompactionService } from './generations/application/compaction-service.ts';
 import {
   ATTACHMENT_EXTRACT_JOB_TYPE,
   createAttachmentExtractHandler,
@@ -328,6 +330,19 @@ export function createServices(config: Config): Services {
     artifactSink,
   });
 
+  const compactionSummarizer = createCompactionSummarizer({
+    registry,
+    adapters: providers,
+    clock: systemClock,
+  });
+  const compaction = createCompactionService({
+    conversations: conversationRepository,
+    registry,
+    settings,
+    summarizer: compactionSummarizer,
+    clock: systemClock,
+  });
+
   const send = createSendService({
     conversations: conversationRepository,
     generations: generationRepository,
@@ -343,6 +358,7 @@ export function createServices(config: Config): Services {
     settings,
     skills,
     jobQueue,
+    compaction,
   });
 
   const clientMessages = createClientMessageService({

@@ -707,6 +707,98 @@ describe('admin settings HTTP surface (real PostgreSQL)', () => {
     });
   });
 
+  it('stores compaction settings, validates the summary model, and exposes the policy on /models', async () => {
+    await seedUser('super_admin', 'root@corp.example');
+    const { cookie, csrfToken } = await loginAs('root@corp.example');
+
+    const providerId = Bun.randomUUIDv7();
+    await getPool().query(
+      `INSERT INTO ai_providers (id, key, display_name, adapter, secret_ref, status, config)
+       VALUES ($1, 'openai', 'OpenAI', 'openai', 'KEY', 'active', '{}'::jsonb)`,
+      [providerId],
+    );
+    const modelId = Bun.randomUUIDv7();
+    await getPool().query(
+      `INSERT INTO ai_models
+         (id, provider_id, api_model_id, display_name, status, capabilities,
+          context_window, max_output_tokens, default_max_output_tokens, config)
+       VALUES ($1, $2, 'gpt-4o', 'GPT-4o', 'active', '{}'::jsonb, 8192, 1024, 1024, '{}'::jsonb)`,
+      [modelId, providerId],
+    );
+    services.registry.invalidate();
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Cookie: cookie,
+      'X-CSRF-Token': csrfToken,
+      Origin: ORIGIN,
+    };
+    const config = {
+      schemaVersion: 1,
+      bufferPercent: 20,
+      keepTokens: 12_000,
+      providerId,
+      modelId,
+      summaryPrompt: 'Summarize carefully.',
+      summaryMaxOutputTokens: 1024,
+    };
+
+    const patched = await app.request(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ compaction: config }),
+      }),
+    );
+    expect(patched.status).toBe(200);
+    const patchedBody = (await patched.json()) as {
+      data: { compaction: { value: typeof config; providers: { id: string }[]; models: { id: string }[] } };
+    };
+    expect(patchedBody.data.compaction.value).toEqual(config);
+    expect(patchedBody.data.compaction.providers.map((p) => p.id)).toEqual([providerId]);
+    expect(patchedBody.data.compaction.models.map((m) => m.id)).toEqual([modelId]);
+
+    const models = await app.request(
+      new Request('http://localhost/api/models', {
+        method: 'GET',
+        headers: { Cookie: cookie, Origin: ORIGIN },
+      }),
+    );
+    expect(models.status).toBe(200);
+    const modelsBody = (await models.json()) as {
+      data: { compaction: { bufferPercent: number; keepTokens: number } };
+    };
+    expect(modelsBody.data.compaction).toEqual({ bufferPercent: 20, keepTokens: 12_000 });
+
+    const invalid = await app.request(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ compaction: { ...config, modelId: null } }),
+      }),
+    );
+    expect(invalid.status).toBe(400);
+
+    const timezoneBefore = await getPool().query<{ value: unknown }>(
+      `SELECT value FROM system_settings WHERE key = 'quota.timezone'`,
+    );
+    const invalidModel = await app.request(
+      new Request('http://localhost/api/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          quotaTimezone: 'Asia/Makassar',
+          compaction: { ...config, modelId: Bun.randomUUIDv7() },
+        }),
+      }),
+    );
+    expect(invalidModel.status).toBe(400);
+    const timezoneAfter = await getPool().query<{ value: unknown }>(
+      `SELECT value FROM system_settings WHERE key = 'quota.timezone'`,
+    );
+    expect(timezoneAfter.rows[0]?.value).toEqual(timezoneBefore.rows[0]?.value);
+  });
+
   it('rejects a title generation selection that cannot run', async () => {
     await seedUser('super_admin', 'root@corp.example');
     const { cookie, csrfToken } = await loginAs('root@corp.example');

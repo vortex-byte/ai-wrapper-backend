@@ -84,6 +84,7 @@ export interface ClientMessageService {
   saveUserTurn(input: LocalUserTurnInput): Promise<LocalOutcome<LocalUserTurnPayload>>;
   saveReply(input: LocalReplyInput): Promise<LocalOutcome<LocalReplyPayload>>;
   saveLocalCompaction(input: LocalCompactionInput): Promise<LocalOutcome<LocalCompactionPayload>>;
+  clearLocalCompaction(input: { readonly userId: string; readonly conversationId: string }): Promise<void>;
   saveLocalTitle(input: LocalTitleInput): Promise<void>;
 }
 
@@ -494,6 +495,15 @@ export function createClientMessageService(deps: ClientMessageDeps): ClientMessa
         );
         return { replayed: false, payload };
       });
+    },
+
+    async clearLocalCompaction(input) {
+      const conversation = await requireLocalConversation(input.userId, input.conversationId);
+      await deps.conversations.clearLocalCompaction(
+        conversation.id,
+        input.userId,
+        deps.clock.now(),
+      );
     },
 
     async saveLocalTitle(input) {

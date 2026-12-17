@@ -226,6 +226,9 @@ export const conversations = pgTable('conversations', {
   messageCount: integer('message_count').notNull().default(0),
   localSummary: text('local_summary'),
   localSummaryThroughSeq: bigint('local_summary_through_seq', { mode: 'number' }),
+  summary: text('summary'),
+  summaryThroughSeq: bigint('summary_through_seq', { mode: 'number' }),
+  summaryUpdatedAt: timestamptz('summary_updated_at'),
   lastMessageAt: timestamptz('last_message_at'),
   createdAt: timestamptz('created_at')
     .notNull()

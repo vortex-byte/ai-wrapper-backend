@@ -6,9 +6,18 @@
 -- message list means history ordering, role alternation and the read API stay unchanged.
 
 ALTER TABLE conversations
-  ADD COLUMN local_summary text,
-  ADD COLUMN local_summary_through_seq bigint;
+  ADD COLUMN IF NOT EXISTS local_summary text,
+  ADD COLUMN IF NOT EXISTS local_summary_through_seq bigint;
 
-ALTER TABLE conversations
-  ADD CONSTRAINT conversations_local_summary_check
-  CHECK ((local_summary IS NULL) = (local_summary_through_seq IS NULL));
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'conversations'::regclass
+      AND conname = 'conversations_local_summary_check'
+  ) THEN
+    ALTER TABLE conversations
+      ADD CONSTRAINT conversations_local_summary_check
+      CHECK ((local_summary IS NULL) = (local_summary_through_seq IS NULL));
+  END IF;
+END $$;

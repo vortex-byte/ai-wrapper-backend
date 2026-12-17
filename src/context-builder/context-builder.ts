@@ -44,6 +44,40 @@ export interface ContextBuilderInput {
   readonly userRemainingQuota?: number | null | undefined;
   /** Order-preserving; unavailable or foreign ids are skipped. */
   readonly images?: readonly ResolvedFile[] | undefined;
+  readonly compaction?: { readonly summary: string; readonly throughSeq: number } | null | undefined;
+}
+
+export interface ComposeSystemPromptInput {
+  readonly platformSystemPrompt?: string | undefined;
+  readonly skillPrompt?: string | undefined;
+  readonly model: ModelRuntimeConfig;
+  readonly provider: ProviderRuntimeConfig;
+}
+
+export function composeSystemPrompt(input: ComposeSystemPromptInput): string {
+  const modelAddendum =
+    typeof input.model.config['systemAddendum'] === 'string' &&
+    input.model.config['systemAddendum'].trim().length > 0
+      ? input.model.config['systemAddendum'].trim()
+      : undefined;
+  const providerAddendum =
+    typeof input.provider.config['systemAddendum'] === 'string' &&
+    input.provider.config['systemAddendum'].trim().length > 0
+      ? input.provider.config['systemAddendum'].trim()
+      : undefined;
+  const systemAddendum = modelAddendum ?? providerAddendum;
+  const systemParts: string[] = [];
+  if (input.platformSystemPrompt && input.platformSystemPrompt.trim().length > 0) {
+    systemParts.push(input.platformSystemPrompt.trim());
+  }
+  if (input.skillPrompt && input.skillPrompt.trim().length > 0) {
+    systemParts.push(input.skillPrompt.trim());
+  }
+  if (systemAddendum) {
+    systemParts.push(systemAddendum);
+  }
+  systemParts.push(UNTRUSTED_DOCUMENT_POLICY);
+  return systemParts.join('\n\n');
 }
 
 export interface TruncationInfo {
@@ -72,29 +106,12 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
   const safetyMargin = Math.max(1000, Math.floor(capabilities.contextWindow * 0.03));
   const floor = input.minOutputTokens ?? Math.min(desiredCeiling, DEFAULT_OUTPUT_FLOOR);
 
-  const modelAddendum =
-    typeof model.config['systemAddendum'] === 'string' &&
-    model.config['systemAddendum'].trim().length > 0
-      ? model.config['systemAddendum'].trim()
-      : undefined;
-  const providerAddendum =
-    typeof provider.config['systemAddendum'] === 'string' &&
-    provider.config['systemAddendum'].trim().length > 0
-      ? provider.config['systemAddendum'].trim()
-      : undefined;
-  const systemAddendum = modelAddendum ?? providerAddendum;
-  const systemParts: string[] = [];
-  if (platformSystemPrompt && platformSystemPrompt.trim().length > 0) {
-    systemParts.push(platformSystemPrompt.trim());
-  }
-  if (skillPrompt && skillPrompt.trim().length > 0) {
-    systemParts.push(skillPrompt.trim());
-  }
-  if (systemAddendum) {
-    systemParts.push(systemAddendum);
-  }
-  systemParts.push(UNTRUSTED_DOCUMENT_POLICY);
-  const systemPrompt = systemParts.join('\n\n');
+  const systemPrompt = composeSystemPrompt({
+    ...(platformSystemPrompt !== undefined ? { platformSystemPrompt } : {}),
+    ...(skillPrompt !== undefined ? { skillPrompt } : {}),
+    model,
+    provider,
+  });
   const systemSupported = capabilities.systemPrompt !== false;
   const requestParts: readonly NormalizedPart[] =
     systemPrompt !== undefined && !systemSupported
@@ -133,17 +150,37 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
     throw new AppError('context_too_large', 'Prompt and new message exceed model context window.');
   }
 
-  let budgetRemaining = historyBudget;
+  const summaryPart: NormalizedPart | null =
+    input.compaction !== null &&
+    input.compaction !== undefined &&
+    input.compaction.summary.trim().length > 0
+      ? {
+          type: 'text',
+          text: `[Previous conversation summary]:\n${input.compaction.summary}`,
+        }
+      : null;
+  const summaryTokens = summaryPart !== null ? estimateTextTokens(summaryPart.text) + 8 : 0;
+  const includeSummary = summaryPart !== null && historyBudget >= summaryTokens;
+  let budgetRemaining = historyBudget - (includeSummary ? summaryTokens : 0);
   const compactionEnabled = capabilities.compaction !== undefined;
+  const throughSeq =
+    input.compaction !== null && input.compaction !== undefined
+      ? input.compaction.throughSeq
+      : null;
+  const effectiveHistory =
+    includeSummary && throughSeq !== null
+      ? history.filter((item) => item.message.seq > throughSeq)
+      : history;
 
   const selectedHistory: NormalizedMessage[] = [];
   let droppedMessageCount = 0;
-  let compactedMessageCount = 0;
+  let compactedMessageCount =
+    includeSummary && throughSeq !== null ? history.length - effectiveHistory.length : 0;
   const totalHistoryCount = history.length;
   let expectedRole: 'user' | 'assistant' = 'assistant';
 
-  for (let i = history.length - 1; i >= 0; i--) {
-    const item = history[i];
+  for (let i = effectiveHistory.length - 1; i >= 0; i--) {
+    const item = effectiveHistory[i];
     if (!item) continue;
 
     if (item.message.role === 'assistant' && item.message.status !== 'complete') {
@@ -282,6 +319,21 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
     }
   }
 
+  let summaryInRequest = false;
+  if (includeSummary && summaryPart !== null) {
+    const firstKept = selectedHistory[0];
+    if (firstKept !== undefined && firstKept.role === 'user') {
+      selectedHistory[0] = {
+        role: 'user',
+        parts: [summaryPart, ...firstKept.parts],
+      };
+    } else if (firstKept === undefined) {
+      summaryInRequest = true;
+    } else {
+      selectedHistory.unshift({ role: 'user', parts: [summaryPart] });
+    }
+  }
+
   const firstSelected = selectedHistory[0];
   const isCompactionFirst =
     firstSelected?.parts[0]?.type === 'compaction' ||
@@ -298,7 +350,10 @@ export function buildContext(input: ContextBuilderInput): BuildContextResult {
 
   const normalizedMessages: NormalizedMessage[] = [
     ...selectedHistory,
-    { role: 'user', parts: requestParts },
+    {
+      role: 'user',
+      parts: summaryInRequest && summaryPart !== null ? [summaryPart, ...requestParts] : requestParts,
+    },
   ];
   const estimatedTokens = systemTokens + newUserTokens + (historyBudget - budgetRemaining);
 

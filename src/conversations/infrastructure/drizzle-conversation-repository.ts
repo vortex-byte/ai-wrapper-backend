@@ -19,6 +19,7 @@ import type {
   ListConversationsQuery,
   ListMessagesQuery,
   PurgeableAttachmentRef,
+  SetCompactionSummaryInput,
   SetLocalCompactionInput,
 } from '../ports/conversation-repository.ts';
 
@@ -30,6 +31,9 @@ const conversationColumns = {
   messageCount: conversations.messageCount,
   localSummary: conversations.localSummary,
   localSummaryThroughSeq: conversations.localSummaryThroughSeq,
+  summary: conversations.summary,
+  summaryThroughSeq: conversations.summaryThroughSeq,
+  summaryUpdatedAt: conversations.summaryUpdatedAt,
   lastMessageAt: conversations.lastMessageAt,
   createdAt: conversations.createdAt,
   updatedAt: conversations.updatedAt,
@@ -88,6 +92,9 @@ interface ConversationRow {
   messageCount: number;
   localSummary: string | null;
   localSummaryThroughSeq: number | null;
+  summary: string | null;
+  summaryThroughSeq: number | null;
+  summaryUpdatedAt: Date | null;
   lastMessageAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -138,6 +145,15 @@ function toConversation(row: ConversationRow): Conversation {
     messageCount: row.messageCount,
     ...(row.localSummary !== null && row.localSummaryThroughSeq !== null
       ? { localCompaction: { summary: row.localSummary, throughSeq: Number(row.localSummaryThroughSeq) } }
+      : {}),
+    ...(row.summary !== null && row.summaryThroughSeq !== null && row.summaryUpdatedAt !== null
+      ? {
+          compaction: {
+            summary: row.summary,
+            throughSeq: Number(row.summaryThroughSeq),
+            updatedAt: row.summaryUpdatedAt,
+          },
+        }
       : {}),
     lastMessageAt: row.lastMessageAt,
     createdAt: row.createdAt,
@@ -330,6 +346,67 @@ export class DrizzleConversationRepository implements ConversationRepository {
       )
       .returning({ id: conversations.id });
     return rows.length > 0;
+  }
+
+  async clearLocalCompaction(
+    conversationId: string,
+    userId: string,
+    updatedAt: Date,
+    tx?: TransactionContext,
+  ): Promise<boolean> {
+    const rows = await runDb(tx)
+      .update(conversations)
+      .set({ localSummary: null, localSummaryThroughSeq: null, updatedAt })
+      .where(
+        and(
+          eq(conversations.id, conversationId),
+          eq(conversations.userId, userId),
+          isNull(conversations.deletedAt),
+        ),
+      )
+      .returning({ id: conversations.id });
+    return rows.length > 0;
+  }
+
+  async setCompactionSummary(
+    input: SetCompactionSummaryInput,
+    tx?: TransactionContext,
+  ): Promise<boolean> {
+    const rows = await runDb(tx)
+      .update(conversations)
+      .set({
+        summary: input.summary,
+        summaryThroughSeq: input.throughSeq,
+        summaryUpdatedAt: input.updatedAt,
+        updatedAt: input.updatedAt,
+      })
+      .where(
+        and(
+          eq(conversations.id, input.conversationId),
+          isNull(conversations.deletedAt),
+          or(
+            isNull(conversations.summaryThroughSeq),
+            lt(conversations.summaryThroughSeq, input.throughSeq),
+          ),
+        ),
+      )
+      .returning({ id: conversations.id });
+    return rows.length > 0;
+  }
+
+  async clearCompactionSummary(
+    conversationId: string,
+    tx?: TransactionContext,
+  ): Promise<void> {
+    await runDb(tx)
+      .update(conversations)
+      .set({
+        summary: null,
+        summaryThroughSeq: null,
+        summaryUpdatedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(conversations.id, conversationId), isNull(conversations.deletedAt)));
   }
 
   async findMessageBySeq(

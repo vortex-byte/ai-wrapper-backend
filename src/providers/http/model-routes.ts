@@ -16,6 +16,8 @@ import type { ModelRegistry } from '../ports/model-registry.ts';
 import type { SettingsLookup } from '@/settings/application/cached-settings-reader.ts';
 import {
   KNOWN_SETTINGS,
+  DEFAULT_SETTINGS,
+  type CompactionConfig,
   type ImageGenerationConfig,
   type TitleGenerationConfig,
 } from '@/settings/domain/settings.ts';
@@ -48,6 +50,9 @@ export function modelRoutes(deps: ModelRoutesDeps): Hono<AppEnv> {
       const titleGeneration =
         (await settings.get<TitleGenerationConfig>(KNOWN_SETTINGS.titleGeneration))?.value ??
         undefined;
+      const compaction =
+        (await settings.get<CompactionConfig>(KNOWN_SETTINGS.compaction))?.value ??
+        DEFAULT_SETTINGS.compaction;
       const titleModel = await resolveTitleGenerationModel(registry, titleGeneration);
       const surfaces = new Map<string, ImageOutputSurface>();
       await Promise.all(
@@ -63,6 +68,10 @@ export function modelRoutes(deps: ModelRoutesDeps): Hono<AppEnv> {
             return toWireModel(model, surface === undefined ? null : surface);
           }),
           titleGeneration: { configured: titleModel !== null },
+          compaction: {
+            bufferPercent: compaction.bufferPercent,
+            keepTokens: compaction.keepTokens,
+          },
         }),
       );
     },

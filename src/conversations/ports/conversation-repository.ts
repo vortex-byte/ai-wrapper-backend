@@ -30,6 +30,13 @@ export interface SetLocalCompactionInput {
   readonly updatedAt: Date;
 }
 
+export interface SetCompactionSummaryInput {
+  readonly conversationId: string;
+  readonly summary: string;
+  readonly throughSeq: number;
+  readonly updatedAt: Date;
+}
+
 export interface ListMessagesQuery {
   readonly conversationId: string;
   readonly limit: number;
@@ -83,6 +90,13 @@ export interface ConversationRepository {
 
   /** Moves the anchor forward; `false` when the stored one is at or past it. */
   setLocalCompaction(input: SetLocalCompactionInput, tx?: TransactionContext): Promise<boolean>;
+
+  clearLocalCompaction(conversationId: string, userId: string, updatedAt: Date, tx?: TransactionContext): Promise<boolean>;
+
+  /** Moves the server summary checkpoint forward; `false` when the stored one is at or past it. */
+  setCompactionSummary(input: SetCompactionSummaryInput, tx?: TransactionContext): Promise<boolean>;
+
+  clearCompactionSummary(conversationId: string, tx?: TransactionContext): Promise<void>;
 
   findMessageBySeq(
     conversationId: string,

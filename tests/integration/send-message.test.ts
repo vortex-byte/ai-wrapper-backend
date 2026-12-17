@@ -634,6 +634,64 @@ describe('Send message — transactional & idempotent (real PostgreSQL)', () => 
     expect(genRows).toHaveLength(0);
   });
 
+  it('summarizes older history automatically before a large request', async () => {
+    const modelId = await seedActiveModel('fake');
+    const pool = getPool();
+    await pool.query(
+      `UPDATE ai_models
+          SET context_window = 20000,
+              capabilities = capabilities || jsonb_build_object('contextWindow', 20000)
+        WHERE id = $1`,
+      [modelId],
+    );
+    services.registry.invalidate();
+    const fake = services.providers.get('fake') as unknown as {
+      scenario: string;
+      chunkDelayMs: number;
+    };
+    fake.scenario = 'success';
+    fake.chunkDelayMs = 0;
+    await seedUser('compact@corp.example');
+    const auth = await loginAs('compact@corp.example');
+    const convId = await createConversation(auth.cookie, auth.csrfToken, modelId);
+
+    for (let seq = 1; seq <= 24; seq += 1) {
+      const messageId = Bun.randomUUIDv7();
+      await pool.query(
+        `INSERT INTO messages (id, conversation_id, seq, role, status, finish_reason, metadata, created_at, completed_at)
+         VALUES ($1, $2, $3, $4, 'complete', 'stop', '{}'::jsonb, now(), now())`,
+        [messageId, convId, seq, seq % 2 === 1 ? 'user' : 'assistant'],
+      );
+      await pool.query(
+        `INSERT INTO message_parts (id, message_id, position, type, status, text_content, data)
+         VALUES ($1, $2, 0, 'text', 'complete', $3, '{}'::jsonb)`,
+        [Bun.randomUUIDv7(), messageId, 'x'.repeat(2000)],
+      );
+    }
+    await pool.query(`UPDATE conversations SET message_count = 24 WHERE id = $1`, [convId]);
+
+    const res = await send(convId, auth.cookie, auth.csrfToken, {
+      key: Bun.randomUUIDv7(),
+      text: 'Latest question',
+    });
+    expect(res.status).toBe(202);
+
+    const conversation = await services.conversationRepository.findByIdForUser(
+      convId,
+      auth.userId,
+    );
+    expect(conversation?.compaction).toBeDefined();
+    expect(conversation?.compaction?.summary).toContain('fake provider');
+    expect(conversation?.compaction?.throughSeq).toBeGreaterThan(0);
+    expect(conversation?.compaction?.throughSeq).toBeLessThan(24);
+
+    const { rows } = await pool.query<{ context_info: { compactedMessageCount?: number } }>(
+      'SELECT context_info FROM generation_jobs WHERE conversation_id = $1',
+      [convId],
+    );
+    expect(rows[0]?.context_info.compactedMessageCount).toBeGreaterThan(0);
+  });
+
   it('fully finalizes the committed generation when the in-memory enqueue is refused', async () => {
     const modelId = await seedActiveModel('fake');
     await seedUser('ghost1@corp.example');

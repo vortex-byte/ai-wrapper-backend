@@ -224,6 +224,30 @@ describe('admin reporting surface (real PostgreSQL)', () => {
     expect(body.data.items.every((row) => row.key['email']?.includes('usage') !== false)).toBe(true);
   });
 
+  it('accepts groupBy as an alias for the table section', async () => {
+    await seedUser('super_admin', 'root@corp.example');
+    await seedUsageDay();
+    const cookie = await loginAs('root@corp.example');
+
+    const res = await get(
+      '/api/admin/usage/report?groupBy=user&page=1&limit=5&from=2026-10-01T00:00:00.000Z&to=2026-10-31T23:59:59.999Z',
+      cookie,
+    );
+    expect(res.status).toBe(200);
+
+    const body = (await res.json()) as {
+      data: {
+        items: Array<{ key: Record<string, string | null> }>;
+        byUser: Array<{ key: Record<string, string | null> }>;
+      };
+    };
+
+    expect(body.data.items).toHaveLength(1);
+    expect(body.data.items[0]?.key['email']).toBe('usage@corp.example');
+    expect(body.data.items[0]?.key['displayName']).toBe('Usage User');
+    expect(body.data.byUser).toEqual(body.data.items);
+  });
+
   it('rejects unknown report sections', async () => {
     await seedUser('super_admin', 'root@corp.example');
     const cookie = await loginAs('root@corp.example');

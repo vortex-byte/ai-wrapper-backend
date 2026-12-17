@@ -8,6 +8,8 @@ const ISO_DATE = z
 
 export const UsageGroupBySchema = z.enum(['user', 'model', 'provider', 'day', 'month', 'division']);
 
+export const UsageReportTableSchema = z.enum(['user', 'division']);
+
 export const UsageQuerySchema = z.object({
   from: ISO_DATE.optional(),
   to: ISO_DATE.optional(),
@@ -36,6 +38,7 @@ export const UsageWindowQuerySchema = z.object({
   from: ISO_DATE.optional(),
   to: ISO_DATE.optional(),
   divisionId: z.uuid().optional(),
+  groupBy: UsageReportTableSchema.optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   search: z.string().trim().max(100).optional(),
